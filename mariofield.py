@@ -305,6 +305,7 @@ args = parser.parse_args()
 args.streaming = False  # for MarioConfig compatibility
 args.field_type = None  # for MarioConfig compatibility
 args.vision_type = None  # for MarioConfig compatibility
+args.verbose = False  # for MarioConfig compatibility
 
 if args.mario + args.fused != 1:
     parser.error("Please select exactly one visualization mode (mario or fused).")

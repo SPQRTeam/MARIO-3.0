@@ -5,9 +5,15 @@ description = "RoboCup match analysis and commentary"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
 
+[system-requirements]
+cuda = "12"
+
 [dependencies]
 python = "3.11.*"
-opencv = ">=4.9"
+pytorch-gpu = ">=2.11"
+torchvision = ">=0.26"
+cuda-version = "12.*" # lets conda-forge pick a compatible 12.6/12.8/12.9 build
+py-opencv = ">=4.9"
 numpy = ">=1.26,<2"
 pandas = ">=2.2"
 scipy = ">=1.15"
@@ -22,8 +28,6 @@ requests = ">=2.32"
 click = ">=7.1,<8.2"
 
 [pypi-dependencies]
-torch = {version = ">=2.11", index = "https://download.pytorch.org/whl/cu128"}
-torchvision = {version = ">=0.26", index = "https://download.pytorch.org/whl/cu128"}
 ultralytics = ">=8.3"
 openai = ">=1.40"
 yt-dlp = ">=2025.1"
