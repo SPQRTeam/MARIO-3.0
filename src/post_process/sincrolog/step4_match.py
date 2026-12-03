@@ -164,7 +164,8 @@ def merge_datasets_with_manual_reassignment(gc_fixed_penalties, mario_df, assign
                 'robot_x': final_x, 'robot_y': final_y, 'robot_theta': gc_robot.theta,
                 'ball_x': ball_x, 'ball_y': ball_y, 'ball_age': gc_robot.ballage,
                 'robot_ball_x': gc_robot.ballx, 'robot_ball_y': gc_robot.bally,
-                'fallen': gc_robot.fallen, 'penalized': gc_robot.penalized, 'playing': global_playing,
+                'fallen': gc_robot.fallen, 'penalized': gc_robot.penalized,
+                'gamestate': gc_robot.gamestate, 'playing': global_playing,
                 'position_source': position_source,
                 # Questo mi serve per la visualizzazione su video, se ti va puoi rendere l'inserimento condizionale con una flag
                 'bounding_box_in_image_space': bounding_box_in_image_space,
