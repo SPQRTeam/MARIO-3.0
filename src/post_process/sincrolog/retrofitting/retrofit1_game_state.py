@@ -1,3 +1,5 @@
+import argparse
+from pathlib import Path
 import pandas as pd
 import src.utils as utils
 
@@ -36,8 +38,6 @@ def main(section_name, config):
     merged_df.to_csv(paths.merged_csv, index=False)
 
 
-import argparse
-from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument("--config", "-c", type=Path, default=None, help="Path to config.yaml (default: ./config.yaml)")
 parser.add_argument('--game-name', '--game', '-g', type=str, default=None, help="Name of the game to work with (a directory in data/). If unspecified, will use the last one used in this project.")

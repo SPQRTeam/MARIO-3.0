@@ -247,9 +247,15 @@ def main(section_name, config):
         mario_df["gametime"] = mario_df.videotime - params["manual"]["mario_start_time"]
         logger.info("[DEBUG] Primi valori GC:")
         logger.info(gc_df[["gctime", "gametime", "playing"]].head(10))
-        # COORDINATE TRANSFORMATION
+        # COORDINATE TRANSFORMATION: flip the poses of one team
         if gc_flip_team is not None:
-            gc_df.loc[gc_df['team'] == gc_flip_team, ['x', 'y']] *= -1
+            flip_team_mask = gc_df['team'] == gc_flip_team  # cache to simplify the coming expressions
+            # flipping x,y means center symmetry
+            gc_df.loc[flip_team_mask, ['x', 'y']] *= -1
+            # likewise theta needs to be flipped too (i.e. rotated by 180°)
+            gc_df.loc[flip_team_mask, 'theta'] %= 2 * np.pi
+            gc_df.loc[flip_team_mask, 'theta'] -= np.pi
+            # ball needs no adjustment, it's relative
 
         params['calculated_gc_start_time'] = float(gc_start_time)
         with open(paths.section_params, 'w', encoding='utf-8') as f:
