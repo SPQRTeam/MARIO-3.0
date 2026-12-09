@@ -18,16 +18,117 @@ import math
 import src.utils as utils
 import tqdm
 from pathlib import Path
+from bisect import bisect_right
 from src.utils.drawing import Drawer, TEAM_COLORS
 from src.vision.calibration import Calibration
 import src.core.files_handling as files_module
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+
+# TODO mettere opzione per selezionare tra vecchio e nuovo video writer (l'opzione potrebbe chiamarsi gpu così non devo farlo troppo granulare e copre anche eventuale lettura accelerata)
+
+
+class FFmpegVideoWriter:
+    """Drop-in replacement for cv.VideoWriter using multi-threaded FFmpeg."""
+
+    def __init__(self, path, fps, frame_size, codec="libx264"):
+        width, height = frame_size
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-loglevel", "error",
+            "-f", "rawvideo",
+            "-pix_fmt", "yuv420p",          # <-- 1. tell FFmpeg input is already yuv420p
+            "-s", f"{width}x{height}",
+            "-r", str(fps),
+            "-i", "pipe:0",
+        ]
+
+        if codec == "h264_nvenc":  # NVIDIA GPU (fastest if available)
+            cmd += ["-c:v", "h264_nvenc", "-preset", "p1", "-cq", "23"]
+        else:  # Multi-threaded CPU (works everywhere)
+            cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23"]
+
+        cmd += ["-pix_fmt", "yuv420p", str(path)]
+
+        # Large stdin buffer reduces syscall overhead when feeding full frames
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            bufsize=width * height * 3 // 2,  # <-- 2. exact size of one yuv420p frame
+        )
+
+    def write(self, frame):
+        yuv = cv.cvtColor(frame, cv.COLOR_BGR2YUV_I420)  # <-- 3. fast multi-threaded SIMD convert
+        # memoryview writes directly from the NumPy buffer without copying to bytes
+        self.proc.stdin.write(memoryview(yuv))
+
+    def release(self):
+        if self.proc is None:
+            return
+        if self.proc.stdin:
+            self.proc.stdin.close()
+        ret = self.proc.wait()
+        self.proc = None
+        if ret != 0:
+            raise RuntimeError(f"FFmpeg exited with status {ret}")
+
+
+
+
+class LatestStateIndex:
+    """Precomputes the latest row per key at each timestamp for fast lookups."""
+
+    def __init__(self, df, time_col, key_cols):
+        self.times = []
+        self.snapshots = []
+
+        df_clean = df.dropna(subset=[time_col])
+        if df_clean.empty:
+            return
+
+        # mergesort is stable, preserving original row order when timestamps tie
+        df_sorted = df_clean.sort_values(time_col, kind="mergesort")
+        state = {}
+        current_time = None
+
+        for row in df_sorted.itertuples(index=False):
+            t = getattr(row, time_col)
+            if current_time is not None and t != current_time:
+                self.times.append(current_time)
+                self.snapshots.append(tuple(state.values()))
+            current_time = t
+            key = tuple(getattr(row, col) for col in key_cols)
+            state[key] = row
+
+        # Store the final timestamp's snapshot
+        self.times.append(current_time)
+        self.snapshots.append(tuple(state.values()))
+
+    def at(self, timestamp):
+        """Return a tuple of the latest rows (one per key) at or before timestamp."""
+        idx = bisect_right(self.times, timestamp) - 1
+        if idx < 0:
+            return ()
+        return self.snapshots[idx]
+
+
+def build_frame_index(df, frame_col="frame"):
+    """Group DataFrame rows by frame number for O(1) lookup."""
+    index = defaultdict(list)
+    for row in df.itertuples(index=False):
+        index[getattr(row, frame_col)].append(row)
+    return dict(index)
+
+
 
 
 # sorry but multiprocessing w/o globals is a major pain
 def init(_gc_section_name):
     global MARIO_START_TIME, FLIP_TEAM, team_map, cap, width, height, \
-        frame_count, fps, out, gc_df, mario_df, sincrolog_df, draw, \
-        working_files_tracker, gc_section_name
+        frame_count, fps, out, gc_df, gc_index, mario_df, mario_index, \
+        sincrolog_df, sincrolog_index, draw, working_files_tracker, \
+        gc_section_name
 
     gc_section_name = _gc_section_name
 
@@ -60,14 +161,16 @@ def init(_gc_section_name):
         output_filename = "MARIOVIZ.mp4"
     else:
         output_filename = "SINCROLOGVIZ.mp4"
-    out = cv.VideoWriter(
-        str(working_files_tracker.register_and_get_twf(paths.sincrolog_output_dir / output_filename)),
-        cv.VideoWriter_fourcc(*"mp4v"),
+    out = FFmpegVideoWriter(
+        working_files_tracker.register_and_get_twf(paths.sincrolog_output_dir / output_filename),
         fps,
-        (width, height)
-    )  
+        (width, height),
+        codec="libx264_nvenc",
+    )
 
     gc_df = pd.read_csv(paths.gc_post_step3_csv)
+    gc_index = LatestStateIndex(gc_df, time_col="gametime", key_cols=("player", "team"))
+
     mario_df = pd.read_csv(
         paths.mario_post_step2_csv,
         converters={
@@ -75,14 +178,21 @@ def init(_gc_section_name):
             'color': ast.literal_eval,
         },
     )
+    mario_index = build_frame_index(mario_df)
+
     if args.viz_mode in {"fused", "sincrolog"}:
         sincrolog_df = pd.read_csv(
             paths.merged_csv,
             converters={'bounding_box_in_image_space': ast.literal_eval},
         )
+        sincrolog_index = LatestStateIndex(
+            sincrolog_df, time_col="timestamp_ms", key_cols=("player", "team")
+        )
         #sincrolog_ball_df = pd.read_csv(output_dir / "ball_dataset.csv")
+        #sincrolog_ball_index = ...
     else:
         sincrolog_df = None
+        sincrolog_index = None
 
     calibration = Calibration.load(paths.camera_calibration_npz)
     draw = Drawer(config, calibration)
@@ -147,8 +257,7 @@ def process_frame_fused(frame, frame_idx):
     is_flipped = defaultdict(lambda: False)
 
     # MARIO-robots
-    x = sincrolog_df[sincrolog_df.timestamp_ms <= timestamp].drop_duplicates(("player","team"), keep="last")
-    for _, row in x.iterrows():
+    for row in sincrolog_index.at(timestamp):
         is_flipped[(row.team, row.player)] = row.flipped
         if row.position_source != "mario_dynamic":
             assert row.position_source == "gc_mario_gap" or "mario" not in row.position_source
@@ -159,8 +268,7 @@ def process_frame_fused(frame, frame_idx):
     penalized_flip_team = set()
 
     # GC-robots
-    x = gc_df[gc_df.gametime <= timestamp].drop_duplicates(("player","team"), keep="last")
-    for _, row in x.iterrows():
+    for row in gc_index.at(timestamp):
         if row.penalized:
             if row.team == FLIP_TEAM:
                 penalized_flip_team.add(row.player)
@@ -197,16 +305,14 @@ def process_frame_mario(frame, frame_idx):
         draw.warped_field(frame)
 
     # MARIO-robots
-    x = mario_df[mario_df.frame == frame_idx]
-    for _, row in x.iterrows():
+    for row in mario_index.get(frame_idx, ()):
         if row.type == "robot":
             _draw_free_mario_bb(frame, bounding_box=row.bounding_box_in_image_space, color=row.color, x=row.field_x, y=row.field_y, mario_id=row.id)
         else:
             _draw_free_mario_bb(frame, bounding_box=row.bounding_box_in_image_space, color=row.color)
 
     # GC-robots
-    x = gc_df[gc_df.gametime <= timestamp].drop_duplicates(("player","team"), keep="last")
-    for _, row in x.iterrows():
+    for row in gc_index.at(timestamp):
         if row.penalized:
             continue
         _draw_small_gc_pose(frame, x=row.x, y=row.y, team_number=row.team)
@@ -270,17 +376,33 @@ def process_frame_sincrolog(frame, frame_idx):
         cv.putText(frame, "Pen. "+" ".join(str(p) for p in sorted(penalized_flip_team)), (width//2, height-height//40), cv.FONT_HERSHEY_SIMPLEX, 2, color, 3)
     # ball if it gets sincro'd ........
 
-def process_frame_parallel(frame_idx):
+import atexit
+
+_worker_shms = []
+_worker_batches = []
+
+
+def _worker_init(shm_names, batch_shape):
+    global _worker_shms, _worker_batches
+    cv.setNumThreads(1)
+    _worker_shms = [SharedMemory(name=n, create=False) for n in shm_names]
+    _worker_batches = [
+        np.ndarray(batch_shape, dtype=np.uint8, buffer=s.buf) for s in _worker_shms
+    ]
+    for s in _worker_shms:
+        atexit.register(s.close)
+
+
+def process_frame_parallel(task):
+    buf_id, frame_idx = task
     try:
-        shm = SharedMemory(name="mariofield_batch", create=False)
-        batch = np.ndarray((args.batch_size, height, width, 3), dtype=np.uint8, buffer=shm.buf)
+        frame = _worker_batches[buf_id][frame_idx % args.batch_size]
         if args.viz_mode == "fused":
-            process_frame_fused(batch[frame_idx % args.batch_size], frame_idx)
+            process_frame_fused(frame, frame_idx)
         elif args.viz_mode == "mario":
-            process_frame_mario(batch[frame_idx % args.batch_size], frame_idx)
+            process_frame_mario(frame, frame_idx)
         else:
-            process_frame_sincrolog(batch[frame_idx % args.batch_size], frame_idx)
-        shm.close()
+            process_frame_sincrolog(frame, frame_idx)
     except Exception:
         print(traceback.format_exc())
 
@@ -327,57 +449,114 @@ def main_legacy():
     cv.destroyAllWindows()
 
 
+import time
 def main_parallel():
-    process_number = cv.getNumberOfCPUs()
-    shm = SharedMemory(name="mariofield_batch", create=True, size=args.batch_size*height*width*3)
-    batch = np.ndarray((args.batch_size, height, width, 3), dtype=np.uint8, buffer=shm.buf)
+    # Leave 2 cores free for video decoding, cvtColor, and FFmpeg
+    process_number = max(1, cv.getNumberOfCPUs() - 2)
+    batch_shape = (args.batch_size, height, width, 3)
+    nbytes = args.batch_size * height * width * 3
+
+    shms = [SharedMemory(name=f"mariofield_buffer_{i}", create=True, size=nbytes) for i in range(2)]
+    batches = [np.ndarray(batch_shape, dtype=np.uint8, buffer=s.buf) for s in shms]
 
     frame_idx = math.ceil(MARIO_START_TIME / 1000 * fps)
     initial_frame_idx = frame_idx
     cap.set(cv.CAP_PROP_POS_FRAMES, frame_idx)
 
-    progressbar = tqdm.tqdm(total=frame_count - frame_idx, desc=f"{args.viz_mode} visualization for {gc_section_name}")
+    progressbar = tqdm.tqdm(
+        total=frame_count - frame_idx,
+        desc=f"{args.viz_mode} visualization for {gc_section_name}",
+    )
+    timings = defaultdict(float)
 
-    while cap.isOpened():
-
-        idxs = []
-
-        while len(idxs) < args.batch_size:
-            _ret, frame = cap.read()
-            if _ret:
-                batch[frame_idx % args.batch_size] = frame
-                idxs.append(frame_idx)
-                frame_idx += 1
-            else:
-                break
-
-        pool = multiprocessing.Pool(process_number)
-        pool.imap_unordered(process_frame_parallel, idxs, chunksize=1)
-        pool.close()
-        pool.join()
-
+    def write_batch(buf_id, idxs):
+        buf = batches[buf_id]
         for i in idxs:
-            out.write(batch[i % args.batch_size])
-        
-        progressbar.update(len(idxs))
+            out.write(buf[i % args.batch_size])
 
-        cv.imshow("frame", batch[0])
-        if cv.waitKey(1) == ord('q'):
-            break
+    try:
+        t0 = time.perf_counter()
+        # Pool is entered BEFORE writer (fork-safe) and exited AFTER writer finishes
+        with multiprocessing.Pool(
+            processes=process_number,
+            initializer=_worker_init,
+            initargs=([s.name for s in shms], batch_shape),
+        ) as pool, ThreadPoolExecutor(max_workers=1) as writer:
+            timings["0_pool_init"] += time.perf_counter() - t0
 
-        if not _ret:
-            print("Could not read (stream finished?)")
-            break
+            buf_id = 0
+            pending_write = None
 
-        if args.time_limit >= 0 and frame_idx - initial_frame_idx >= args.time_limit * fps:
-            print("Time limit reached")
-            break
+            while cap.isOpened():
+                buf = batches[buf_id]
+                idxs = []
 
-    shm.close()
-    shm.unlink()
-    cap.release()
-    out.release()
-    cv.destroyAllWindows()
+                # 1. Read into buf[buf_id] while writer encodes the other buffer
+                t0 = time.perf_counter()
+                while len(idxs) < args.batch_size:
+                    _ret, frame = cap.read()
+                    if _ret:
+                        buf[frame_idx % args.batch_size] = frame
+                        idxs.append(frame_idx)
+                        frame_idx += 1
+                    else:
+                        break
+                t1 = time.perf_counter()
+
+                # 2. Process in parallel (still overlapping with the previous write)
+                chunksize = max(1, len(idxs) // (process_number * 2))
+                pool.map(
+                    process_frame_parallel,
+                    [(buf_id, i) for i in idxs],
+                    chunksize=chunksize,
+                )
+                t2 = time.perf_counter()
+
+                # 3. Preview before handing this buffer off to the writer
+                cv.imshow("frame", buf[idxs[0] % args.batch_size])
+                quit_pressed = (cv.waitKey(1) == ord('q'))
+                t3 = time.perf_counter()
+
+                # 4. Wait for previous write to finish, then kick off this batch's write
+                if pending_write is not None:
+                    pending_write.result()
+                t4 = time.perf_counter()
+
+                pending_write = writer.submit(write_batch, buf_id, idxs)
+                buf_id ^= 1  # flip 0 <-> 1
+                progressbar.update(len(idxs))
+
+                timings["1_read"] += t1 - t0
+                timings["2_process"] += t2 - t1
+                timings["3_imshow"] += t3 - t2
+                timings["4_wait_write"] += t4 - t3
+
+                if quit_pressed:
+                    break
+                if not _ret:
+                    print("Could not read (stream finished?)")
+                    break
+                if args.time_limit >= 0 and frame_idx - initial_frame_idx >= args.time_limit * fps:
+                    print("Time limit reached")
+                    break
+
+            # Wait for the final batch to finish writing before closing shared memory
+            t0 = time.perf_counter()
+            if pending_write is not None:
+                pending_write.result()
+            timings["5_final_flush"] += time.perf_counter() - t0
+    finally:
+        for s in shms:
+            s.close()
+            s.unlink()
+        cap.release()
+        out.release()
+        cv.destroyAllWindows()
+
+    total = sum(timings.values()) or 1.0
+    print("\n--- Stage breakdown ---")
+    for k, v in timings.items():
+        print(f"{k:15s}: {v:6.2f}s ({v/total*100:5.1f}%)")
 
 
 
