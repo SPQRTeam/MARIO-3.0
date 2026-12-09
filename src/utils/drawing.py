@@ -184,6 +184,10 @@ class Drawer:
             col = TEAM_COLORS[colors[i % len(colors)]]
             cv.line(frame, points[i-1], points[i], col, thickness, **kwargs)
 
+    def heading_line(self, frame, p, theta, length, color, thickness, **kwargs):
+        # minus sine due to image space y-coordinate being down-positive
+        cv.line(frame, p, (int(p[0] + length*np.cos(theta)), int(p[1] - length*np.sin(theta))), color, thickness, **kwargs)
+
     def cross(self, frame, pos, half_sizes, color, thickness, **kwargs):
         p1 = (pos[0]-half_sizes[0], pos[1]-half_sizes[1])
         p2 = (pos[0]+half_sizes[0], pos[1]+half_sizes[1])
