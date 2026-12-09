@@ -54,10 +54,12 @@ def init(_gc_section_name):
     fps = cap.get(cv.CAP_PROP_FPS)
     assert round(fps)==30, f"fps expected to be 30 but actually is {fps}"
 
-    if args.fused:
+    if args.viz_mode == "fused":
         output_filename = "FUSIONVIZ.mp4"
-    else:
+    elif args.viz_mode == "mario":
         output_filename = "MARIOVIZ.mp4"
+    else:
+        output_filename = "SINCROLOGVIZ.mp4"
     out = cv.VideoWriter(
         str(working_files_tracker.register_and_get_twf(paths.sincrolog_output_dir / output_filename)),
         cv.VideoWriter_fourcc(*"mp4v"),
@@ -73,7 +75,7 @@ def init(_gc_section_name):
             'color': ast.literal_eval,
         },
     )
-    if args.fused:
+    if args.viz_mode in {"fused", "sincrolog"}:
         sincrolog_df = pd.read_csv(
             paths.merged_csv,
             converters={'bounding_box_in_image_space': ast.literal_eval},
@@ -88,6 +90,50 @@ def init(_gc_section_name):
 def end():
     working_files_tracker.finalize_and_cleanup()
 
+
+
+def _draw_associated_mario_bb(frame, x, y, bounding_box, player_number, team_number, theta=None):
+    pos = draw.position_to_image_pipeline(x, y)
+    team_color = TEAM_COLORS[team_map.home_color] if team_number == team_map.home else TEAM_COLORS[team_map.away_color]
+    if theta is not None:
+        LENGTH = 40
+        # minus sine due to image space y-coordinate being down-positive
+        cv.line(frame, pos, (int(pos[0] + LENGTH*np.cos(theta)), int(pos[1] - LENGTH*np.sin(theta))), team_color, 4)
+    draw.centered_rect(frame, pos, (20,20), (0,255,255), -1)
+    bbx, bby, bbw, bbh = tuple(int(a) for a in bounding_box)
+    cv.rectangle(frame, (bbx, bby), (bbx+bbw, bby+bbh), (0,255,255), 2)
+    text_pos = (pos[0]-10, pos[1]+10)
+    cv.putText(frame, str(player_number), text_pos, cv.FONT_HERSHEY_SIMPLEX, 1, team_color, 2)
+    cv.fillConvexPoly(frame, (np.array([[bbx+bbw-20, bby+10], [bbx+bbw+21, bby+2], [bbx+bbw+6, bby-19]])), (0,255,255))
+    cv.putText(frame, str(player_number), (bbx+bbw-5, bby+5), cv.FONT_HERSHEY_SIMPLEX, 0.75, team_color, 2)
+
+def _draw_free_mario_bb(frame, bounding_box, color, x=None, y=None, mario_id=None):
+    bbx, bby, bbw, bbh = tuple(int(a) for a in bounding_box)
+    draw.multicolor_rect(frame, (bbx, bby), (bbx+bbw, bby+bbh), color, 1)
+    if x is not None and y is not None:
+        pos = draw.position_to_image_pipeline(x, y)
+        draw.centered_rect(frame, pos, (5,5), (0,0,0), 1)
+        if mario_id is not None:
+            cv.putText(frame, str(mario_id), (bbx, bby-5), cv.FONT_HERSHEY_SIMPLEX, 0.75, (255,255,255), 3)
+            cv.putText(frame, str(mario_id), (bbx, bby-5), cv.FONT_HERSHEY_SIMPLEX, 0.75, (0,0,0), 2)
+
+def _draw_big_gc_pose(frame, x, y, player_number, team_number, is_flipped=False, theta=None):
+    color = TEAM_COLORS[team_map.home_color] if team_number == team_map.home else TEAM_COLORS[team_map.away_color]
+    pos = draw.position_to_image_pipeline(x, y, is_flipped)
+    if theta is not None:
+        LENGTH = 35
+        # minus sine due to image space y-coordinate being down-positive
+        cv.line(frame, pos, (int(pos[0] + LENGTH*np.cos(theta)), int(pos[1] - LENGTH*np.sin(theta))), color, 4)
+    cv.circle(frame, pos, 20, color, -1)
+    text_pos = (pos[0]-10, pos[1]+10)
+    cv.putText(frame, str(player_number), text_pos, cv.FONT_HERSHEY_SIMPLEX, 1, (255,255,255), 2)
+    if is_flipped:
+        draw.flip_border(frame, pos, 20, 4)
+
+def _draw_small_gc_pose(frame, x, y, team_number):
+    color = TEAM_COLORS[team_map.home_color] if team_number == team_map.home else TEAM_COLORS[team_map.away_color]
+    pos = draw.position_to_image_pipeline(x, y)
+    cv.circle(frame, pos, 4, color, -1)
 
 
 # SIDE-EFFECT
@@ -107,15 +153,7 @@ def process_frame_fused(frame, frame_idx):
         if row.position_source != "mario_dynamic":
             assert row.position_source == "gc_mario_gap" or "mario" not in row.position_source
             continue
-        pos = draw.position_to_image_pipeline(row.robot_x, row.robot_y)
-        draw.centered_rect(frame, pos, (20,20), (0,255,255), -1)
-        bbx, bby, bbw, bbh = tuple(int(a) for a in row.bounding_box_in_image_space)
-        cv.rectangle(frame, (bbx, bby), (bbx+bbw, bby+bbh), (0,255,255), 2)
-        text_pos = (pos[0]-10, pos[1]+10)
-        text_color = TEAM_COLORS[team_map.home_color] if row.team == team_map.home else TEAM_COLORS[team_map.away_color]
-        cv.putText(frame, str(row.player), text_pos, cv.FONT_HERSHEY_SIMPLEX, 1, text_color, 2)
-        cv.fillConvexPoly(frame, (np.array([[bbx+bbw-20, bby+10], [bbx+bbw+21, bby+2], [bbx+bbw+6, bby-19]])), (0,255,255))
-        cv.putText(frame, str(row.player), (bbx+bbw-5, bby+5), cv.FONT_HERSHEY_SIMPLEX, 0.75, text_color, 2)
+        _draw_associated_mario_bb(frame, x=row.robot_x, y=row.robot_y, bounding_box=row.bounding_box_in_image_space, player_number=row.player, team_number=row.team)
     
     penalized_nonflip_team = set()
     penalized_flip_team = set()
@@ -129,13 +167,7 @@ def process_frame_fused(frame, frame_idx):
             else:
                 penalized_nonflip_team.add(row.player)
             continue
-        color = TEAM_COLORS[team_map.home_color] if row.team == team_map.home else TEAM_COLORS[team_map.away_color]
-        pos = draw.position_to_image_pipeline(row.x, row.y, is_flipped[(row.team, row.player)])
-        cv.circle(frame, pos, 20, color, -1)
-        text_pos = (pos[0]-10, pos[1]+10)
-        cv.putText(frame, str(row.player), text_pos, cv.FONT_HERSHEY_SIMPLEX, 1, (255,255,255), 2)
-        if is_flipped[(row.team, row.player)]:
-            draw.flip_border(frame, pos, 20, 4)
+        _draw_big_gc_pose(frame, x=row.x, y=row.y, player_number=row.player, team_number=row.team, is_flipped=is_flipped[(row.team, row.player)], theta=row.theta)
 
     if penalized_nonflip_team:
         color = TEAM_COLORS[team_map.home_color] if team_map.home != FLIP_TEAM else TEAM_COLORS[team_map.away_color]
@@ -167,31 +199,87 @@ def process_frame_mario(frame, frame_idx):
     # MARIO-robots
     x = mario_df[mario_df.frame == frame_idx]
     for _, row in x.iterrows():
-        bbx, bby, bbw, bbh = tuple(int(a) for a in row.bounding_box_in_image_space)
-        draw.multicolor_rect(frame, (bbx, bby), (bbx+bbw, bby+bbh), row.color, 1)
         if row.type == "robot":
-            pos = draw.position_to_image_pipeline(row.field_x, row.field_y)
-            draw.centered_rect(frame, pos, (5,5), (0,0,0), 1)
-            cv.putText(frame, str(row.id), (bbx, bby-5), cv.FONT_HERSHEY_SIMPLEX, 0.75, (255,255,255), 3)
-            cv.putText(frame, str(row.id), (bbx, bby-5), cv.FONT_HERSHEY_SIMPLEX, 0.75, (0,0,0), 2)
+            _draw_free_mario_bb(frame, bounding_box=row.bounding_box_in_image_space, color=row.color, x=row.field_x, y=row.field_y, mario_id=row.id)
+        else:
+            _draw_free_mario_bb(frame, bounding_box=row.bounding_box_in_image_space, color=row.color)
 
     # GC-robots
     x = gc_df[gc_df.gametime <= timestamp].drop_duplicates(("player","team"), keep="last")
     for _, row in x.iterrows():
         if row.penalized:
             continue
-        color = TEAM_COLORS[team_map.home_color] if row.team == team_map.home else TEAM_COLORS[team_map.away_color]
-        pos = draw.position_to_image_pipeline(row.x, row.y)
-        cv.circle(frame, pos, 4, color, -1)
+        _draw_small_gc_pose(frame, x=row.x, y=row.y, team_number=row.team)
+
+# SIDE-EFFECT
+def process_frame_sincrolog(frame, frame_idx):
+    timestamp = frame_idx / fps * 1000 - MARIO_START_TIME
+
+    if args.show_gc_field:
+        draw.warped_field(frame)
+
+    is_flipped = defaultdict(lambda: False)
+    is_associated = defaultdict(lambda: False)
+
+    s_frame = sincrolog_df[sincrolog_df.frame_n == frame_idx]
+    if s_frame.empty:
+        return  # no data :(
+
+
+    # MARIO-robots
+    m_frame = mario_df[mario_df.frame == frame_idx]
+    for _, m_row in m_frame.iterrows():
+        s_row = s_frame[s_frame.mario_id == m_row.id]
+        assert len(s_row) <= 1
+        s_row = s_row.iloc[0] if not s_row.empty else None
+        if s_row is not None and s_row.position_source == "mario_dynamic":
+            is_flipped[(s_row.team, s_row.player)] = s_row.flipped
+            is_associated[(s_row.team, s_row.player)] = True
+            _draw_associated_mario_bb(frame, x=s_row.robot_x, y=s_row.robot_y, bounding_box=s_row.bounding_box_in_image_space, player_number=s_row.player, team_number=s_row.team, theta=s_row.robot_theta)
+        else:
+            assert s_row is None or s_row.position_source == "gc_mario_gap" or "mario" not in s_row.position_source
+            _draw_free_mario_bb(frame, bounding_box=m_row.bounding_box_in_image_space, color=m_row.color, x=m_row.field_x, y=m_row.field_y, mario_id=m_row.id)
+    
+    penalized_nonflip_team = set()
+    penalized_flip_team = set()
+
+    # GC-robots
+    g_frame = gc_df[gc_df.gametime <= timestamp].drop_duplicates(("player","team"), keep="last")
+    for _, g_row in g_frame.iterrows():
+        if g_row.penalized:
+            if g_row.team == FLIP_TEAM:
+                penalized_flip_team.add(g_row.player)
+            else:
+                penalized_nonflip_team.add(g_row.player)
+            continue
+        s_row = s_frame[(s_frame["team"] == g_row.team) & (s_frame["player"] == g_row.player)]
+        assert len(s_row) == 1, f"{frame_idx} {s_frame.timestamp_ms} {g_row.gametime} {g_row.team} {g_row.player} {s_row.position_source}"
+        s_row = s_row.iloc[0]
+        if is_associated[(g_row.team, g_row.player)]:
+            assert s_row.position_source == "mario_dynamic"
+            _draw_small_gc_pose(frame, x=g_row.x, y=g_row.y, team_number=g_row.team)
+        else:
+            assert "gc" in s_row.position_source, f"{s_row.timestamp_ms} {g_row.gametime} {s_row.team} {s_row.player} {s_row.position_source}"
+            _draw_big_gc_pose(frame, x=s_row.robot_x, y=s_row.robot_y, player_number=s_row.player, team_number=s_row.team, theta=s_row.robot_theta)
+
+    if penalized_nonflip_team:
+        color = TEAM_COLORS[team_map.home_color] if team_map.home != FLIP_TEAM else TEAM_COLORS[team_map.away_color]
+        cv.putText(frame, "Pen. "+" ".join(str(p) for p in sorted(penalized_nonflip_team)), (0, height-height//40), cv.FONT_HERSHEY_SIMPLEX, 2, color, 3)
+    if penalized_flip_team:
+        color = TEAM_COLORS[team_map.home_color] if team_map.home == FLIP_TEAM else TEAM_COLORS[team_map.away_color]
+        cv.putText(frame, "Pen. "+" ".join(str(p) for p in sorted(penalized_flip_team)), (width//2, height-height//40), cv.FONT_HERSHEY_SIMPLEX, 2, color, 3)
+    # ball if it gets sincro'd ........
 
 def process_frame_parallel(frame_idx):
     try:
         shm = SharedMemory(name="mariofield_batch", create=False)
         batch = np.ndarray((args.batch_size, height, width, 3), dtype=np.uint8, buffer=shm.buf)
-        if args.fused:
+        if args.viz_mode == "fused":
             process_frame_fused(batch[frame_idx % args.batch_size], frame_idx)
-        else:
+        elif args.viz_mode == "mario":
             process_frame_mario(batch[frame_idx % args.batch_size], frame_idx)
+        else:
+            process_frame_sincrolog(batch[frame_idx % args.batch_size], frame_idx)
         shm.close()
     except Exception:
         print(traceback.format_exc())
@@ -204,7 +292,7 @@ def main_legacy():
     frame_idx = math.ceil(MARIO_START_TIME / 1000 * fps)
     initial_frame_idx = frame_idx
     cap.set(cv.CAP_PROP_POS_FRAMES, frame_idx)
-    progressbar = tqdm.tqdm(total=frame_count - frame_idx, desc=f"{'Fused' if args.fused else 'Mario'} visualization for {gc_section_name}")
+    progressbar = tqdm.tqdm(total=frame_count - frame_idx, desc=f"{args.viz_mode} visualization for {gc_section_name}")
 
     while cap.isOpened():
 
@@ -214,10 +302,12 @@ def main_legacy():
             print("Could not read (stream finished?)")
             break
         
-        if args.fused:
+        if args.viz_mode == "fused":
             process_frame_fused(frame, frame_idx)
-        else:
+        elif args.viz_mode == "mario":
             process_frame_mario(frame, frame_idx)
+        else:
+            process_frame_sincrolog(frame, frame_idx)
         frame_idx += 1
 
         out.write(frame)
@@ -246,7 +336,7 @@ def main_parallel():
     initial_frame_idx = frame_idx
     cap.set(cv.CAP_PROP_POS_FRAMES, frame_idx)
 
-    progressbar = tqdm.tqdm(total=frame_count - frame_idx, desc=f"{'Fused' if args.fused else 'Mario'} visualization for {gc_section_name}")
+    progressbar = tqdm.tqdm(total=frame_count - frame_idx, desc=f"{args.viz_mode} visualization for {gc_section_name}")
 
     while cap.isOpened():
 
@@ -292,6 +382,7 @@ def main_parallel():
 
 
 parser = argparse.ArgumentParser()
+parser.add_argument("viz_mode", type=str, choices=["fused", "mario", "sincrolog"], help="Select visualization type")
 parser.add_argument("--config", "-c", type=Path, default=None, help="Path to config.yaml (default: ./config.yaml)")
 parser.add_argument('--mario', '-m', action="store_true", help="Make MARIO visualization")
 parser.add_argument('--fused', '-f', action="store_true", help="Make FUSED visualization")
@@ -306,9 +397,6 @@ args.streaming = False  # for MarioConfig compatibility
 args.field_type = None  # for MarioConfig compatibility
 args.vision_type = None  # for MarioConfig compatibility
 args.verbose = False  # for MarioConfig compatibility
-
-if args.mario + args.fused != 1:
-    parser.error("Please select exactly one visualization mode (mario or fused).")
 
 config = utils.MarioConfig.from_yaml(args)
 paths = config.get_paths()
