@@ -22,6 +22,7 @@ from src.utils.drawing import Drawer, TEAM_COLORS
 from src.vision.calibration import Calibration
 import src.core.files_handling as files_module
 from concurrent.futures import ThreadPoolExecutor
+import atexit
 
 from src.post_process.mariofield.globals import MariofieldGlobals
 import src.post_process.mariofield.df_index as mariofield_indices
@@ -29,10 +30,6 @@ from src.post_process.mariofield.process_fused import process_frame_fused
 from src.post_process.mariofield.process_mario import process_frame_mario
 from src.post_process.mariofield.process_sincrolog import process_frame_sincrolog
 import src.post_process.mariofield.video_writer as mariofield_video_writers
-
-
-
-
 
 
 # sorry but multiprocessing w/o globals is a major pain
@@ -72,7 +69,7 @@ def init(_gc_section_name):
             working_files_tracker.register_and_get_twf(paths.sincrolog_output_dir / output_filename),
             fps,
             (width, height),
-            codec="libx264_nvenc",
+            codec="libx264",
         )
     else:
         out = cv.VideoWriter(
@@ -140,17 +137,8 @@ def end():
 
 
 
-
-
-
-
-
-
-import atexit
-
 _worker_shms = []
 _worker_batches = []
-
 
 def _worker_init(shm_names, batch_shape):
     global _worker_shms, _worker_batches
