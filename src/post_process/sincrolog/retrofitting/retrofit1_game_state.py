@@ -38,16 +38,17 @@ def main(section_name, config):
     merged_df.to_csv(paths.merged_csv, index=False)
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--config", "-c", type=Path, default=None, help="Path to config.yaml (default: ./config.yaml)")
-parser.add_argument('--game-name', '--game', '-g', type=str, default=None, help="Name of the game to work with (a directory in data/). If unspecified, will use the last one used in this project.")
-parser.add_argument('--sections', '-s', nargs='+', help="Sections to work with. ONLY THE NUMBERS OR LETTERS. Defaults to all.")
-args = parser.parse_args()
-args.streaming = False  # for MarioConfig compatibility
-args.verbose = False  # for MarioConfig compatibility
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", "-c", type=Path, default=None, help="Path to config.yaml (default: ./config.yaml)")
+    parser.add_argument('--game-name', '--game', '-g', type=str, default=None, help="Name of the game to work with (a directory in data/). If unspecified, will use the last one used in this project.")
+    parser.add_argument('--sections', '-s', nargs='+', help="Sections to work with. ONLY THE NUMBERS OR LETTERS. Defaults to all.")
+    args = parser.parse_args()
+    args.streaming = False  # for MarioConfig compatibility
+    args.verbose = False  # for MarioConfig compatibility
 
-config = utils.MarioConfig.from_yaml(args, update_game_history=False)
-paths = config.get_paths()
-section_names = utils.get_section_names_to_do(paths.game_dir, config.dir_names.gc_section_prefix, args.sections)
-for sn in section_names:
-    main(sn, config)
+    config = utils.MarioConfig.from_yaml(args, update_game_history=False)
+    paths = config.get_paths()
+    section_names = utils.get_section_names_to_do(paths.game_dir, config.dir_names.gc_section_prefix, args.sections)
+    for sn in section_names:
+        main(sn, config)

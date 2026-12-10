@@ -23,6 +23,7 @@ def might_be_already_thetaflipped(df, gc_flip_team):
 
 
 def retrofit_step4(section_name, config):
+    print(f"Retro-thetaing {section_name}")
     paths = config.get_paths(gc_section_name=section_name)
 
     # gc_fixed_penalties = pd.read_csv(paths.gc_post_step3_csv)
@@ -42,20 +43,20 @@ def retrofit_step4(section_name, config):
     sincrolog_df.to_csv(paths.merged_csv, index=False)
 
 
-parser = argparse.ArgumentParser()
-parser.add_argument("--config", "-c", type=Path, default=None, help="Path to config.yaml (default: ./config.yaml)")
-parser.add_argument('--game-name', '--game', '-g', type=str, default=None, help="Name of the game to work with (a directory in data/). If unspecified, will use the last one used in this project.")
-parser.add_argument('--sections', '-s', nargs='+', help="Sections to work with. ONLY THE NUMBERS OR LETTERS. Defaults to all.")
-args = parser.parse_args()
-args.streaming = False  # for MarioConfig compatibility
-args.verbose = False  # for MarioConfig compatibility
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", "-c", type=Path, default=None, help="Path to config.yaml (default: ./config.yaml)")
+    parser.add_argument('--game-name', '--game', '-g', type=str, default=None, help="Name of the game to work with (a directory in data/). If unspecified, will use the last one used in this project.")
+    parser.add_argument('--sections', '-s', nargs='+', help="Sections to work with. ONLY THE NUMBERS OR LETTERS. Defaults to all.")
+    args = parser.parse_args()
+    args.streaming = False  # for MarioConfig compatibility
+    args.verbose = False  # for MarioConfig compatibility
 
-config = utils.MarioConfig.from_yaml(args, update_game_history=False)
-paths = config.get_paths()
-section_names = utils.get_section_names_to_do(paths.game_dir, config.dir_names.gc_section_prefix, args.sections)
-for sn in section_names:
-    print(f"Retro-thetaing {sn}")
-    # step3 is rather fast, so it's best to just call it normally rather than engineering a retrofit
-    step3.main(sn, config)
-    # step4 is much slower, so a specialized retrofit is in order
-    retrofit_step4(sn, config)
+    config = utils.MarioConfig.from_yaml(args, update_game_history=False)
+    paths = config.get_paths()
+    section_names = utils.get_section_names_to_do(paths.game_dir, config.dir_names.gc_section_prefix, args.sections)
+    for sn in section_names:
+        # step3 is rather fast, so it's best to just call it normally rather than engineering a retrofit
+        step3.main(sn, config)
+        # step4 is much slower, so a specialized retrofit is in order
+        retrofit_step4(sn, config)

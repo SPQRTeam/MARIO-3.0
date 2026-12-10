@@ -3,12 +3,13 @@ import logging
 from pathlib import Path
 import src.utils as utils
 
-all_steps = [1,2,3,4,5,9]
+main_steps = ["1", "2", "3", "4", "5"]
+STEP_CHOICES = main_steps + ["err", "r1", "r2"]
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--config", "-c", type=Path, default=None, help="Path to config.yaml (default: ./config.yaml)")
 parser.add_argument('--game-name', '--game', '-g', type=str, default=None, help="Name of the game to work with (a directory in data/). If unspecified, will use the last one used in this project.")
-parser.add_argument('--steps', '-t', type=int, nargs="+", choices=all_steps, default=all_steps, help="Steps to perform. Defaults to all.")
+parser.add_argument('--steps', '-t', type=str, nargs="+", choices=STEP_CHOICES, default=main_steps, help="Steps to perform. Defaults to all.")
 parser.add_argument('--sections', '-s', nargs='+', help="Sections to work with. ONLY THE NUMBERS OR LETTERS. Defaults to all.")
 parser.add_argument("--field-type", "--field", "-f", type=str, default=None, choices=utils.FIELD_TYPE_TO_FILE.keys(), help="The field this game was played on. Only specify the first time you work with this game.")
 parser.add_argument("--vision-type", "--vision", "-v", type=str, default=None, choices=utils.VISION_TYPE_TO_FILE.keys(), help="The set of vision models for this game. This stage doesn't care, so specify only if you want to update the saved one.")
@@ -40,23 +41,40 @@ logging.basicConfig(
     format="%(name)s - %(levelname)s - %(message)s",
 )
 
-if 1 in args.steps:
+if "r2" in args.steps:
+    # step3 is rather fast, so it's best to just do it normally rather than engineering a retrofit
+    args.steps.append("3")
+    # step4 is much slower instead, so it gets a specialized retrofit further down
+
+if "1" in args.steps:
     import src.post_process.sincrolog.step1_yaml2csv as step1
     step1.main(config)
 
-if 2 in args.steps:
+if "2" in args.steps:
     import src.post_process.sincrolog.step2_filtermario as step2
     section_names = utils.get_section_names_to_do(paths.game_dir, config.dir_names.mario_section_prefix, args.sections)
     for sn in section_names:
         step2.main(sn, config)
 
-if 3 in args.steps:
+if "3" in args.steps:
     import src.post_process.sincrolog.step3_penalties as step3
     section_names = utils.get_section_names_to_do(paths.game_dir, config.dir_names.gc_section_prefix, args.sections)
     for sn in section_names:
         step3.main(sn, config)
 
-if 4 in args.steps:
+# retrofits first so if we give both by mistake we "just" waste work on the retrofits but then end up with the good data from the full corrected step4
+if "r1" in args.steps:
+    import src.post_process.sincrolog.retrofitting.retrofit1_game_state as step_r1
+    section_names = utils.get_section_names_to_do(paths.game_dir, config.dir_names.gc_section_prefix, args.sections)
+    for sn in section_names:
+        step_r1.main(sn, config)
+if "r2" in args.steps:
+    import src.post_process.sincrolog.retrofitting.retrofit2_flip_theta as step_r2
+    section_names = utils.get_section_names_to_do(paths.game_dir, config.dir_names.gc_section_prefix, args.sections)
+    for sn in section_names:
+        step_r2.retrofit_step4(sn, config)
+
+if "4" in args.steps:
     import src.post_process.sincrolog.step4_match as step4
 
     if args.profile:
@@ -75,13 +93,13 @@ if 4 in args.steps:
         for sn in section_names:
             step4.main(sn, args.time_limit, config)
 
-if 5 in args.steps:
+if "5" in args.steps:
     # there's more initialization involved here, so iteration over sections will be handled in the step5 file
     import src.post_process.sincrolog.step5_events as step5
     section_names = utils.get_section_names_to_do(paths.game_dir, config.dir_names.mario_section_prefix, args.sections)
     step5.main(section_names, config)
 
-if 9 in args.steps:
+if "err" in args.steps:
     import src.post_process.sincrolog.stepx_error as stepx
     section_names = utils.get_section_names_to_do(paths.game_dir, config.dir_names.gc_section_prefix, args.sections)
     for sn in section_names:
