@@ -16,3 +16,4 @@ class MariofieldGlobals:
     sincrolog_df: pd.DataFrame
     sincrolog_index: object  # TODO
     draw: object  # TODO
+    show_gc_field: bool

@@ -25,9 +25,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 from src.post_process.mariofield.globals import MariofieldGlobals
 import src.post_process.mariofield.df_index as mariofield_indices
+from src.post_process.mariofield.process_fused import process_frame_fused
+from src.post_process.mariofield.process_mario import process_frame_mario
+from src.post_process.mariofield.process_sincrolog import process_frame_sincrolog
 import src.post_process.mariofield.video_writer as mariofield_video_writers
-
-# TODO mettere opzione per selezionare tra vecchio e nuovo video writer (l'opzione potrebbe chiamarsi gpu così non devo farlo troppo granulare e copre anche eventuale lettura accelerata)
 
 
 
@@ -65,12 +66,21 @@ def init(_gc_section_name):
         output_filename = "MARIOVIZ.mp4"
     else:
         output_filename = "SINCROLOGVIZ.mp4"
-    out = mariofield_video_writers.FFmpegVideoWriter(
-        working_files_tracker.register_and_get_twf(paths.sincrolog_output_dir / output_filename),
-        fps,
-        (width, height),
-        codec="libx264_nvenc",
-    )
+
+    if args.fast:
+        out = mariofield_video_writers.FFmpegVideoWriter(
+            working_files_tracker.register_and_get_twf(paths.sincrolog_output_dir / output_filename),
+            fps,
+            (width, height),
+            codec="libx264_nvenc",
+        )
+    else:
+        out = cv.VideoWriter(
+            str(working_files_tracker.register_and_get_twf(paths.sincrolog_output_dir / output_filename)),
+            cv.VideoWriter_fourcc(*"mp4v"),
+            fps,
+            (width, height)
+        )
 
     gc_df = pd.read_csv(paths.gc_post_step3_csv)
     gc_index = mariofield_indices.LatestStateIndex(gc_df, time_col="gametime", key_cols=("player", "team"))
@@ -122,6 +132,7 @@ def init(_gc_section_name):
         sincrolog_df=sincrolog_df,
         sincrolog_index=sincrolog_index,
         draw=Drawer(config, Calibration.load(paths.camera_calibration_npz)),
+        show_gc_field=args.show_gc_field,
     )
 
 def end():
@@ -129,186 +140,11 @@ def end():
 
 
 
-# SIDE-EFFECT
-def process_frame_fused(frame, frame_idx):
-    timestamp = frame_idx / the_globals.fps * 1000 - the_globals.MARIO_START_TIME
-
-    if args.show_gc_field:
-        the_globals.draw.warped_field(frame)
-
-    # assuming the info from the dataset is dense enough, otherwise this would need to be a persistent state
-    is_flipped = defaultdict(lambda: False)
-
-    # MARIO-robots
-    for row in the_globals.sincrolog_index.at(timestamp):
-        is_flipped[(row.team, row.player)] = row.flipped
-        if row.position_source != "mario_dynamic":
-            assert row.position_source == "gc_mario_gap" or "mario" not in row.position_source
-            continue
-        the_globals.draw.associated_mario_bb(
-            frame=frame, 
-            xy=(row.robot_x, row.robot_y),
-            bounding_box=row.bounding_box_in_image_space,
-            player_number=row.player,
-            team_color=the_globals.team_colors[row.team],
-        )
-    
-    penalized_nonflip_team = set()
-    penalized_flip_team = set()
-
-    # GC-robots
-    for row in the_globals.gc_index.at(timestamp):
-        if row.penalized:
-            if row.team == the_globals.FLIP_TEAM:
-                penalized_flip_team.add(row.player)
-            else:
-                penalized_nonflip_team.add(row.player)
-            continue
-        the_globals.draw.big_gc_pose(
-            frame=frame,
-            xy=(row.x, row.y),
-            color=the_globals.team_colors[row.team],
-            player_number=row.player,
-            is_flipped=is_flipped[(row.team, row.player)],
-            theta=row.theta,
-        )
-
-    if penalized_nonflip_team:
-        color = the_globals.team_colors["nonflip"]
-        cv.putText(frame, "Pen. "+" ".join(str(p) for p in sorted(penalized_nonflip_team)), (0, the_globals.height-the_globals.height//40), cv.FONT_HERSHEY_SIMPLEX, 2, color, 3)
-    if penalized_flip_team:
-        color = the_globals.team_colors["flip"]
-        cv.putText(frame, "Pen. "+" ".join(str(p) for p in sorted(penalized_flip_team)), (the_globals.width//2, the_globals.height-the_globals.height//40), cv.FONT_HERSHEY_SIMPLEX, 2, color, 3)
-    # ball
-    # balls = sincrolog_ball_df[sincrolog_ball_df.timestamp_ms <= timestamp]
-    # if not balls.empty:
-    #         ball_row = balls.iloc[-1]
-    #         if getattr(ball_row, "is_playing", True):
-    #             if not math.isnan(ball_row.chosen_ball_x) and not math.isnan(ball_row.chosen_ball_y):
-    #                 pos = draw.position_to_image_pipeline(ball_row.chosen_ball_x, ball_row.chosen_ball_y)
-    #                 cv2_x(frame, pos, (20,20), (0, 255, 0), 2)  
-    #             if not math.isnan(ball_row.mario_ball_x):
-    #                 pos = draw.position_to_image_pipeline(ball_row.mario_ball_x, ball_row.mario_ball_y)
-    #                 draw.centered_rect(frame, pos, (20,20), (255,255,255), 2)
-    #             if not math.isnan(ball_row.gc_ball_x):
-    #                 pos = draw.position_to_image_pipeline(ball_row.gc_ball_x, ball_row.gc_ball_y)
-    #                 cv.circle(frame, pos, 20, (255,255,255), 2)
-
-def process_frame_mario(frame, frame_idx):
-    timestamp = frame_idx / the_globals.fps * 1000 - the_globals.MARIO_START_TIME
-
-    if args.show_gc_field:
-        the_globals.draw.warped_field(frame)
-
-    # MARIO-robots
-    for row in the_globals.mario_index.get(frame_idx, ()):
-        if row.type == "robot":
-            the_globals.draw.free_mario_bb(
-                frame=frame,
-                bounding_box=row.bounding_box_in_image_space,
-                color=row.color,
-                xy=(row.field_x, row.field_y),
-                mario_id=row.id,
-            )
-        else:
-            the_globals.draw.free_mario_bb(
-                frame=frame,
-                bounding_box=row.bounding_box_in_image_space,
-                color=row.color,
-            )
-
-    # GC-robots
-    for row in the_globals.gc_index.at(timestamp):
-        if row.penalized:
-            continue
-        the_globals.draw.small_gc_pose(
-            frame=frame,
-            xy=(row.x, row.y),
-            color=the_globals.team_colors[row.team],
-        )
-
-# SIDE-EFFECT
-# TODO mettere ottimizzazione degli index
-def process_frame_sincrolog(frame, frame_idx):
-    timestamp = frame_idx / the_globals.fps * 1000 - the_globals.MARIO_START_TIME
-
-    if args.show_gc_field:
-        the_globals.draw.warped_field(frame)
-
-    is_flipped = defaultdict(lambda: False)
-    is_associated = defaultdict(lambda: False)
-
-    s_frame = the_globals.sincrolog_df[the_globals.sincrolog_df.frame_n == frame_idx]
-    if s_frame.empty:
-        return  # no data :(
 
 
-    # MARIO-robots
-    m_frame = the_globals.mario_df[the_globals.mario_df.frame == frame_idx]
-    for _, m_row in m_frame.iterrows():
-        s_row = s_frame[s_frame.mario_id == m_row.id]
-        assert len(s_row) <= 1
-        s_row = s_row.iloc[0] if not s_row.empty else None
-        if s_row is not None and s_row.position_source == "mario_dynamic":
-            is_flipped[(s_row.team, s_row.player)] = s_row.flipped
-            is_associated[(s_row.team, s_row.player)] = True
-            the_globals.draw.associated_mario_bb(
-                frame=frame,
-                xy=(s_row.robot_x, s_row.robot_y),
-                bounding_box=s_row.bounding_box_in_image_space,
-                player_number=s_row.player,
-                team_color=the_globals.team_colors[s_row.team],
-                theta=s_row.robot_theta,
-            )
-        else:
-            assert s_row is None or s_row.position_source == "gc_mario_gap" or "mario" not in s_row.position_source
-            the_globals.draw.free_mario_bb(
-                frame=frame,
-                bounding_box=m_row.bounding_box_in_image_space,
-                color=m_row.color,
-                xy=(m_row.field_x, m_row.field_y),
-                mario_id=m_row.id,
-            )
-    
-    penalized_nonflip_team = set()
-    penalized_flip_team = set()
 
-    # GC-robots
-    g_frame = the_globals.gc_df[the_globals.gc_df.gametime <= timestamp].drop_duplicates(("player","team"), keep="last")
-    for _, g_row in g_frame.iterrows():
-        if g_row.penalized:
-            if g_row.team == the_globals.FLIP_TEAM:
-                penalized_flip_team.add(g_row.player)
-            else:
-                penalized_nonflip_team.add(g_row.player)
-            continue
-        s_row = s_frame[(s_frame["team"] == g_row.team) & (s_frame["player"] == g_row.player)]
-        assert len(s_row) == 1, f"{frame_idx} {s_frame.timestamp_ms} {g_row.gametime} {g_row.team} {g_row.player} {s_row.position_source}"
-        s_row = s_row.iloc[0]
-        if is_associated[(g_row.team, g_row.player)]:
-            assert s_row.position_source == "mario_dynamic"
-            the_globals.draw.small_gc_pose(
-                frame=frame,
-                xy=(g_row.x, g_row.y),
-                color=the_globals.team_colors[g_row.team],
-            )
-        else:
-            assert "gc" in s_row.position_source, f"{s_row.timestamp_ms} {g_row.gametime} {s_row.team} {s_row.player} {s_row.position_source}"
-            the_globals.draw.big_gc_pose(
-                frame=frame,
-                xy=(s_row.robot_x, s_row.robot_y),
-                color=the_globals.team_colors[s_row.team],
-                player_number=s_row.player,
-                theta=s_row.robot_theta
-            )
 
-    if penalized_nonflip_team:
-        color = the_globals.team_colors["nonflip"]
-        cv.putText(frame, "Pen. "+" ".join(str(p) for p in sorted(penalized_nonflip_team)), (0, the_globals.height-the_globals.height//40), cv.FONT_HERSHEY_SIMPLEX, 2, color, 3)
-    if penalized_flip_team:
-        color = the_globals.team_colors["flip"]
-        cv.putText(frame, "Pen. "+" ".join(str(p) for p in sorted(penalized_flip_team)), (the_globals.width//2, the_globals.height-the_globals.height//40), cv.FONT_HERSHEY_SIMPLEX, 2, color, 3)
-    # ball if it gets sincro'd ........
+
 
 import atexit
 
@@ -332,11 +168,11 @@ def process_frame_parallel(task):
     try:
         frame = _worker_batches[buf_id][frame_idx % args.batch_size]
         if args.viz_mode == "fused":
-            process_frame_fused(frame, frame_idx)
+            process_frame_fused(frame, frame_idx, the_globals)
         elif args.viz_mode == "mario":
-            process_frame_mario(frame, frame_idx)
+            process_frame_mario(frame, frame_idx, the_globals)
         else:
-            process_frame_sincrolog(frame, frame_idx)
+            process_frame_sincrolog(frame, frame_idx, the_globals)
     except Exception:
         print(traceback.format_exc())
 
@@ -359,11 +195,11 @@ def main_legacy():
             break
         
         if args.viz_mode == "fused":
-            process_frame_fused(frame, frame_idx)
+            process_frame_fused(frame, frame_idx, the_globals)
         elif args.viz_mode == "mario":
-            process_frame_mario(frame, frame_idx)
+            process_frame_mario(frame, frame_idx, the_globals)
         else:
-            process_frame_sincrolog(frame, frame_idx)
+            process_frame_sincrolog(frame, frame_idx, the_globals)
         frame_idx += 1
 
         out.write(frame)
@@ -497,19 +333,25 @@ def main_parallel():
 parser = argparse.ArgumentParser()
 parser.add_argument("viz_mode", type=str, choices=["fused", "mario", "sincrolog"], help="Select visualization type")
 parser.add_argument("--config", "-c", type=Path, default=None, help="Path to config.yaml (default: ./config.yaml)")
-parser.add_argument('--mario', '-m', action="store_true", help="Make MARIO visualization")
-parser.add_argument('--fused', '-f', action="store_true", help="Make FUSED visualization")
 parser.add_argument('--game-name', '--game', '-g', type=str, default=None, help="Name of the game to work with (a directory in data/). If unspecified, will use the last one used in this project.")
 parser.add_argument('--sections', '-s', nargs='+', type=str, help="Sections to work with. ONLY THE NUMBERS. Defaults to all.")
 parser.add_argument("--time-limit", "-l", type=int, default=-1)
 parser.add_argument("--batch-size", "-b", type=int, default=300)
 parser.add_argument("--no-parallel", action="store_false", dest="parallel")
 parser.add_argument("--show-gc-field", action="store_true")
+parser.add_argument("--fast", action="store_true", help="Use faster video I/O methods (currently breaks \"mario\" mode)")
 args = parser.parse_args()
 args.streaming = False  # for MarioConfig compatibility
 args.field_type = None  # for MarioConfig compatibility
 args.vision_type = None  # for MarioConfig compatibility
 args.verbose = False  # for MarioConfig compatibility
+
+# TODO prob qualcosa nell'encoding del nuovo I/O generato sta rompendo le free_mario_bb
+if args.fast and args.viz_mode == "mario":
+    print("Fast mode currently breaks mario visualization, defaulting to slow mode until this is investigated")
+    args.fast = False
+if args.fast and args.viz_mode == "sincrolog":
+    print("Fast mode currently breaks sincrolog visualization too, but I'll leave this on fast b/c it's not as prominent")
 
 config = utils.MarioConfig.from_yaml(args)
 paths = config.get_paths()
