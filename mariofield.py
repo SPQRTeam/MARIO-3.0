@@ -22,7 +22,6 @@ from src.utils.drawing import Drawer, TEAM_COLORS
 from src.vision.calibration import Calibration
 import src.core.files_handling as files_module
 from concurrent.futures import ThreadPoolExecutor
-from src.vision.bounding_box import BoundingBox
 
 from src.post_process.mariofield.globals import MariofieldGlobals
 import src.post_process.mariofield.df_index as mariofield_indices
@@ -130,46 +129,6 @@ def end():
 
 
 
-def _draw_associated_mario_bb(frame, x, y, bounding_box, player_number, team_number, theta=None):
-    pos = the_globals.draw.position_to_image_pipeline(x, y)
-    team_color = the_globals.team_colors[team_number]
-    if theta is not None:
-        the_globals.draw.heading_line(frame, pos, theta, length=40, color=team_color, thickness=4)
-    the_globals.draw.centered_rect(frame, pos, (20,20), (0,255,255), -1)
-    bb = BoundingBox.from_x1y1wh(*bounding_box).as_int()
-    cv.rectangle(frame, (bb.x1, bb.y1), (bb.x2, bb.y2), (0,255,255), 2)
-    text_pos = (pos[0]-10, pos[1]+10)
-    cv.putText(frame, str(player_number), text_pos, cv.FONT_HERSHEY_SIMPLEX, 1, team_color, 2)
-    cv.fillConvexPoly(frame, (np.array([[bb.x2-20, bb.y1+10], [bb.x2+21, bb.y1+2], [bb.x2+6, bb.y1-19]])), (0,255,255))
-    cv.putText(frame, str(player_number), (bb.x2-5, bb.y1+5), cv.FONT_HERSHEY_SIMPLEX, 0.75, team_color, 2)
-
-def _draw_free_mario_bb(frame, bounding_box, color, x=None, y=None, mario_id=None):
-    bb = BoundingBox.from_x1y1wh(*bounding_box).as_int()
-    the_globals.draw.multicolor_rect(frame, (bb.x1, bb.y1), (bb.x2, bb.y2), color, 1)
-    if x is not None and y is not None:
-        pos = the_globals.draw.position_to_image_pipeline(x, y)
-        the_globals.draw.centered_rect(frame, pos, (5,5), (0,0,0), 1)
-        if mario_id is not None:
-            cv.putText(frame, str(mario_id), (bb.x1, bb.y1-5), cv.FONT_HERSHEY_SIMPLEX, 0.75, (255,255,255), 3)
-            cv.putText(frame, str(mario_id), (bb.x1, bb.y1-5), cv.FONT_HERSHEY_SIMPLEX, 0.75, (0,0,0), 2)
-
-def _draw_big_gc_pose(frame, x, y, player_number, team_number, is_flipped=False, theta=None):
-    color = the_globals.team_colors[team_number]
-    pos = the_globals.draw.position_to_image_pipeline(x, y, is_flipped)
-    if theta is not None:
-        the_globals.draw.heading_line(frame, pos, theta, length=35, color=color, thickness=4)
-    cv.circle(frame, pos, 20, color, -1)
-    text_pos = (pos[0]-10, pos[1]+10)
-    cv.putText(frame, str(player_number), text_pos, cv.FONT_HERSHEY_SIMPLEX, 1, (255,255,255), 2)
-    if is_flipped:
-        the_globals.draw.flip_border(frame, pos, 20, 4)
-
-def _draw_small_gc_pose(frame, x, y, team_number):
-    color = the_globals.team_colors[team_number]
-    pos = the_globals.draw.position_to_image_pipeline(x, y)
-    cv.circle(frame, pos, 4, color, -1)
-
-
 # SIDE-EFFECT
 def process_frame_fused(frame, frame_idx):
     timestamp = frame_idx / the_globals.fps * 1000 - the_globals.MARIO_START_TIME
@@ -186,7 +145,13 @@ def process_frame_fused(frame, frame_idx):
         if row.position_source != "mario_dynamic":
             assert row.position_source == "gc_mario_gap" or "mario" not in row.position_source
             continue
-        _draw_associated_mario_bb(frame, x=row.robot_x, y=row.robot_y, bounding_box=row.bounding_box_in_image_space, player_number=row.player, team_number=row.team)
+        the_globals.draw.associated_mario_bb(
+            frame=frame, 
+            xy=(row.robot_x, row.robot_y),
+            bounding_box=row.bounding_box_in_image_space,
+            player_number=row.player,
+            team_color=the_globals.team_colors[row.team],
+        )
     
     penalized_nonflip_team = set()
     penalized_flip_team = set()
@@ -199,7 +164,14 @@ def process_frame_fused(frame, frame_idx):
             else:
                 penalized_nonflip_team.add(row.player)
             continue
-        _draw_big_gc_pose(frame, x=row.x, y=row.y, player_number=row.player, team_number=row.team, is_flipped=is_flipped[(row.team, row.player)], theta=row.theta)
+        the_globals.draw.big_gc_pose(
+            frame=frame,
+            xy=(row.x, row.y),
+            color=the_globals.team_colors[row.team],
+            player_number=row.player,
+            is_flipped=is_flipped[(row.team, row.player)],
+            theta=row.theta,
+        )
 
     if penalized_nonflip_team:
         color = the_globals.team_colors["nonflip"]
@@ -231,15 +203,29 @@ def process_frame_mario(frame, frame_idx):
     # MARIO-robots
     for row in the_globals.mario_index.get(frame_idx, ()):
         if row.type == "robot":
-            _draw_free_mario_bb(frame, bounding_box=row.bounding_box_in_image_space, color=row.color, x=row.field_x, y=row.field_y, mario_id=row.id)
+            the_globals.draw.free_mario_bb(
+                frame=frame,
+                bounding_box=row.bounding_box_in_image_space,
+                color=row.color,
+                xy=(row.field_x, row.field_y),
+                mario_id=row.id,
+            )
         else:
-            _draw_free_mario_bb(frame, bounding_box=row.bounding_box_in_image_space, color=row.color)
+            the_globals.draw.free_mario_bb(
+                frame=frame,
+                bounding_box=row.bounding_box_in_image_space,
+                color=row.color,
+            )
 
     # GC-robots
     for row in the_globals.gc_index.at(timestamp):
         if row.penalized:
             continue
-        _draw_small_gc_pose(frame, x=row.x, y=row.y, team_number=row.team)
+        the_globals.draw.small_gc_pose(
+            frame=frame,
+            xy=(row.x, row.y),
+            color=the_globals.team_colors[row.team],
+        )
 
 # SIDE-EFFECT
 # TODO mettere ottimizzazione degli index
@@ -266,10 +252,23 @@ def process_frame_sincrolog(frame, frame_idx):
         if s_row is not None and s_row.position_source == "mario_dynamic":
             is_flipped[(s_row.team, s_row.player)] = s_row.flipped
             is_associated[(s_row.team, s_row.player)] = True
-            _draw_associated_mario_bb(frame, x=s_row.robot_x, y=s_row.robot_y, bounding_box=s_row.bounding_box_in_image_space, player_number=s_row.player, team_number=s_row.team, theta=s_row.robot_theta)
+            the_globals.draw.associated_mario_bb(
+                frame=frame,
+                xy=(s_row.robot_x, s_row.robot_y),
+                bounding_box=s_row.bounding_box_in_image_space,
+                player_number=s_row.player,
+                team_color=the_globals.team_colors[s_row.team],
+                theta=s_row.robot_theta,
+            )
         else:
             assert s_row is None or s_row.position_source == "gc_mario_gap" or "mario" not in s_row.position_source
-            _draw_free_mario_bb(frame, bounding_box=m_row.bounding_box_in_image_space, color=m_row.color, x=m_row.field_x, y=m_row.field_y, mario_id=m_row.id)
+            the_globals.draw.free_mario_bb(
+                frame=frame,
+                bounding_box=m_row.bounding_box_in_image_space,
+                color=m_row.color,
+                xy=(m_row.field_x, m_row.field_y),
+                mario_id=m_row.id,
+            )
     
     penalized_nonflip_team = set()
     penalized_flip_team = set()
@@ -288,10 +287,20 @@ def process_frame_sincrolog(frame, frame_idx):
         s_row = s_row.iloc[0]
         if is_associated[(g_row.team, g_row.player)]:
             assert s_row.position_source == "mario_dynamic"
-            _draw_small_gc_pose(frame, x=g_row.x, y=g_row.y, team_number=g_row.team)
+            the_globals.draw.small_gc_pose(
+                frame=frame,
+                xy=(g_row.x, g_row.y),
+                color=the_globals.team_colors[g_row.team],
+            )
         else:
             assert "gc" in s_row.position_source, f"{s_row.timestamp_ms} {g_row.gametime} {s_row.team} {s_row.player} {s_row.position_source}"
-            _draw_big_gc_pose(frame, x=s_row.robot_x, y=s_row.robot_y, player_number=s_row.player, team_number=s_row.team, theta=s_row.robot_theta)
+            the_globals.draw.big_gc_pose(
+                frame=frame,
+                xy=(s_row.robot_x, s_row.robot_y),
+                color=the_globals.team_colors[s_row.team],
+                player_number=s_row.player,
+                theta=s_row.robot_theta
+            )
 
     if penalized_nonflip_team:
         color = the_globals.team_colors["nonflip"]

@@ -6,6 +6,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 from matplotlib.patches import Arc
+from src.vision.bounding_box import BoundingBox
 
 FIELD_COLOR = (255,0,255)
 
@@ -302,3 +303,39 @@ class Drawer:
         CLAMP = 100000
         pos = (int(np.clip(pos[0], -CLAMP, CLAMP)), int(np.clip(pos[1], -CLAMP, CLAMP)))
         return pos
+
+    def associated_mario_bb(self, frame, xy, bounding_box, player_number, team_color, theta=None):
+        pos = self.position_to_image_pipeline(xy[0], xy[1])
+        if theta is not None:
+            self.heading_line(frame, pos, theta, length=40, color=team_color, thickness=4)
+        self.centered_rect(frame, pos, (20,20), (0,255,255), -1)
+        bb = BoundingBox.from_x1y1wh(*bounding_box).as_int()
+        cv.rectangle(frame, (bb.x1, bb.y1), (bb.x2, bb.y2), (0,255,255), 2)
+        text_pos = (pos[0]-10, pos[1]+10)
+        cv.putText(frame, str(player_number), text_pos, cv.FONT_HERSHEY_SIMPLEX, 1, team_color, 2)
+        cv.fillConvexPoly(frame, (np.array([[bb.x2-20, bb.y1+10], [bb.x2+21, bb.y1+2], [bb.x2+6, bb.y1-19]])), (0,255,255))
+        cv.putText(frame, str(player_number), (bb.x2-5, bb.y1+5), cv.FONT_HERSHEY_SIMPLEX, 0.75, team_color, 2)
+
+    def free_mario_bb(self, frame, bounding_box, color, xy=None, mario_id=None):
+        bb = BoundingBox.from_x1y1wh(*bounding_box).as_int()
+        self.multicolor_rect(frame, (bb.x1, bb.y1), (bb.x2, bb.y2), color, 1)
+        if xy is not None:
+            pos = self.position_to_image_pipeline(xy[0], xy[1])
+            self.centered_rect(frame, pos, (5,5), (0,0,0), 1)
+            if mario_id is not None:
+                cv.putText(frame, str(mario_id), (bb.x1, bb.y1-5), cv.FONT_HERSHEY_SIMPLEX, 0.75, (255,255,255), 3)
+                cv.putText(frame, str(mario_id), (bb.x1, bb.y1-5), cv.FONT_HERSHEY_SIMPLEX, 0.75, (0,0,0), 2)
+
+    def big_gc_pose(self, frame, xy, color, player_number, is_flipped=False, theta=None):
+        pos = self.position_to_image_pipeline(xy[0], xy[1], is_flipped)
+        if theta is not None:
+            self.heading_line(frame, pos, theta, length=35, color=color, thickness=4)
+        cv.circle(frame, pos, 20, color, -1)
+        text_pos = (pos[0]-10, pos[1]+10)
+        cv.putText(frame, str(player_number), text_pos, cv.FONT_HERSHEY_SIMPLEX, 1, (255,255,255), 2)
+        if is_flipped:
+            self.flip_border(frame, pos, 20, 4)
+
+    def small_gc_pose(self, frame, xy, color):
+        pos = self.position_to_image_pipeline(xy[0], xy[1])
+        cv.circle(frame, pos, 4, color, -1)
