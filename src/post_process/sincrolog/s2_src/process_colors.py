@@ -1,3 +1,4 @@
+from collections import Counter
 import tqdm
 
 class Neotrack:
@@ -19,9 +20,9 @@ class _ColorProcessor:
         self.config = config
         self.section_name = section_name
 
-    def _handle_track(self, input_track_id):
-        track_selector = self.input_df["id"]==input_track_id
-        track_indices = self.input_df[track_selector].index
+    def _handle_track(self, track_colors_series):
+        track_indices = track_colors_series.index
+        track_colors = track_colors_series.tolist()
         track_len = len(track_indices)
         prev_color = None
         neotracks = []
@@ -30,18 +31,8 @@ class _ColorProcessor:
             # xmin included, xmax excluded, as per normal python convention
             xmin = max(x-self.config.trackcolor_window_length//2, 0)
             xmax = min(x+self.config.trackcolor_window_length//2, track_len)
-            window_indices = track_indices[xmin:xmax]
-            window = self.input_df.loc[window_indices]
-            color_counts = window.color.value_counts(sort=True, ascending=False)
-            max_count = color_counts.iloc[0]
-            max_color = color_counts.index[0]
-            # TEMP MISURA TEMPORANEA: verde e blu sono uguali
-            # if max_color == "gray" or max_color == "grey":
-            #     max_color = "green"
-            # if max_color == "blue":
-            #     max_color = "green"
-            # if max_color == "yellow":
-            #     max_color = "green"
+            window_colors = track_colors[xmin:xmax]
+            max_color, max_count = Counter(window_colors).most_common(1)[0]
 
             if prev_color is None or prev_color != max_color:
                 neotracks.append(Neotrack(max_color))
@@ -53,18 +44,15 @@ class _ColorProcessor:
         # if input_track_id == 5: print("Early neotracks:", len(neotracks))
         while i < len(neotracks):
             if len(neotracks[i]) < self.config.neotrack_unambiguous_length:
-                # if input_track_id == 5: print(self.next_id, "ambiguous!!")
                 amb_indices = []
                 amb_colors = set()
                 while i < len(neotracks) and len(neotracks[i]) < self.config.neotrack_unambiguous_length:
-                    # if input_track_id == 5: print("    len", len(neotracks[i]), neotracks[i].color)
                     amb_indices.extend(neotracks[i].indices)
                     amb_colors.add(neotracks[i].color)
                     i += 1
                 self._writeout(amb_indices, amb_colors)
                 # i has already been incremented at the end of the while
             else:
-                # if input_track_id == 5: print(self.next_id, "unambiguous w/ len", len(neotracks[i]), neotracks[i].color)
                 self._writeout(neotracks[i].indices, {neotracks[i].color})
                 i += 1
 
@@ -73,11 +61,11 @@ class _ColorProcessor:
         self.next_id += 1
 
     def go(self, use_progressbar=True):
-        iterids = self.input_df.id.unique()
+        grouped = self.input_df.groupby("id", sort=False)["color"]
         if use_progressbar:
-            iterids = tqdm.tqdm(iterids, desc=f"step2-color for {self.section_name}")
-        for track_id in iterids:
-            self._handle_track(track_id)
+            grouped = tqdm.tqdm(grouped, desc=f"step2-color for {self.section_name}")
+        for _track_id, track_colors_series in grouped:
+            self._handle_track(track_colors_series)
         return self.output_df
 
 def go(df, config, section_name):
