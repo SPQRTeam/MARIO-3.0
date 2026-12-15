@@ -24,10 +24,12 @@ def main(section_name, config):
 
     # ROBOT PERSISTENCE CRITERION
     # (while ball tracking is already pretty weak on its own in this version of MARIO)
-    for the_id in df.id.unique():
-        partial_df = df[df.id == the_id]
-        if partial_df.iloc[0].type == "robot" and len(partial_df) < config.min_robot_persistence_frames:
-            df.drop(index=partial_df.index, inplace=True)
+    first_rows = df.drop_duplicates("id")
+    robot_ids = first_rows.loc[first_rows["type"] == "robot", "id"]
+    counts = df["id"].value_counts()
+    short_ids = counts.index[counts < config.min_robot_persistence_frames]
+    ids_to_drop = short_ids.intersection(robot_ids)
+    df = df[~df["id"].isin(ids_to_drop)]
 
     df = colors.go(df, config, section_name)
     df = ball_interpolation.go(df, config)
@@ -37,5 +39,14 @@ def main(section_name, config):
     reordered_columns.remove("bounding_box_in_image_space")
     reordered_columns.append("bounding_box_in_image_space")
     df = df.reindex(columns=reordered_columns)
+
+    # this is just for diffing, can be commented out for performance
+    def format_sorted_set(x):
+        if not isinstance(x, set):
+            return x
+        if not x:
+            return "set()"
+        return "{" + ", ".join(repr(el) for el in sorted(x)) + "}"
+    df["color"] = df["color"].apply(format_sorted_set)
 
     df.to_csv(paths.mario_post_step2_csv, header=True, index=False)
