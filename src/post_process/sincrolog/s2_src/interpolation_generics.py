@@ -4,47 +4,47 @@ def _pos(row):  # readability
     return np.array((row["field_x"], row["field_y"]), dtype=float)
 
 # find instant velocity, i.e. use only the indicated frame and a close one in the specified scan direction.
-# the ball is too unpredictable for any average.
-def get_velocity(balldf, frame, scan_dir, delta_frame, pos_getter):
+# the ball is too unpredictable for any average, and the robots even more so.
+def get_velocity(df, frame, scan_dir, delta_frame, pos_getter):
     # setup
-    indicated_ball = pos_getter(balldf, frame)
-    other_ball = None
+    indicated = pos_getter(df, frame)
+    other = None
     assert scan_dir==1 or scan_dir==-1
-    assert indicated_ball is not None
+    assert indicated is not None
 
-    # find next ball
-    while other_ball is None and delta_frame > 0:
-        other_ball = pos_getter(balldf, frame + delta_frame*scan_dir)
+    # find next ball/robot
+    while other is None and delta_frame > 0:
+        other = pos_getter(df, frame + delta_frame*scan_dir)
         delta_frame -= 1
     delta_frame += 1
 
     # calculate velocity
-    if other_ball is None:
+    if other is None:
         return None
-    delta_pos = scan_dir * (_pos(other_ball) - _pos(indicated_ball))
+    delta_pos = scan_dir * (_pos(other) - _pos(indicated))
     return delta_pos / delta_frame
 
-def _template(ball1):
+def _template(row):
     return {
         # frame to be specified
-        "id": ball1.id,
-        "type": ball1.type,
-        "color": ball1.color,
+        "id": row["id"],
+        "type": row["type"],
+        "color": row["color"],
         # field_x and field_y to be specified
         "bounding_box_in_image_space": (-1,-1,-1,-1),
     }
 
-def _jump_interp(p1, p2, alpha):
-    return p1 if alpha < 0.5 else p2
+def _jump_interp(pos1, pos2, alpha):
+    return pos1 if alpha < 0.5 else pos2
 
 # I'm kinda reimplementing scipy but for two points and such small gaps this is faster and I have a lot of data
-def _hermite_interp(frame1, p1, v1, frame2, p2, v2):
+def _hermite_interp(frame1, pos1, vel1, frame2, pos2, vel2):
     dt = float(frame2 - frame1)
     inv_dt = 1.0 / dt
-    x1, y1 = float(p1[0]), float(p1[1])
-    x2, y2 = float(p2[0]), float(p2[1])
-    vx1, vy1 = float(v1[0]) * dt, float(v1[1]) * dt
-    vx2, vy2 = float(v2[0]) * dt, float(v2[1]) * dt
+    x1, y1 = float(pos1[0]), float(pos1[1])
+    x2, y2 = float(pos2[0]), float(pos2[1])
+    vx1, vy1 = float(vel1[0]) * dt, float(vel1[1]) * dt
+    vx2, vy2 = float(vel2[0]) * dt, float(vel2[1]) * dt
 
     def interp(frame):
         s = (frame - frame1) * inv_dt
@@ -61,11 +61,11 @@ def _hermite_interp(frame1, p1, v1, frame2, p2, v2):
 
     return interp
 
-def _linear_interp(frame1, p1, frame2, p2):
+def _linear_interp(frame1, pos1, frame2, pos2):
     inv_dt = 1.0 / (frame2 - frame1)
-    x1, y1 = float(p1[0]), float(p1[1])
-    dx = float(p2[0]) - x1
-    dy = float(p2[1]) - y1
+    x1, y1 = float(pos1[0]), float(pos1[1])
+    dx = float(pos2[0]) - x1
+    dy = float(pos2[1]) - y1
 
     def interp(frame):
         s = (frame - frame1) * inv_dt
@@ -73,18 +73,18 @@ def _linear_interp(frame1, p1, frame2, p2):
 
     return interp
 
-def interpolate_moving(frame1, ball1, vel1, frame2, ball2, vel2, output):
+def interpolate_moving(frame1, row1, vel1, frame2, row2, vel2, output):
     dt = frame2 - frame1
-    p1 = _pos(ball1)
-    p2 = _pos(ball2)
+    pos1 = _pos(row1)
+    pos2 = _pos(row2)
     if vel1 is not None and vel2 is not None:
         # Memo: there's also Hermite RBF interp if we wanna implement it
         # https://stackoverflow.com/questions/75560981/how-to-interpolate-position-using-velocity-and-position-samples#79699137
-        interpolator = _hermite_interp(frame1, p1, vel1, frame2, p2, vel2)
+        interpolator = _hermite_interp(frame1, pos1, vel1, frame2, pos2, vel2)
     else:
         # linear interpolation fallback
-        interpolator = _linear_interp(frame1, p1, frame2, p2)
-    base = _template(ball1)
+        interpolator = _linear_interp(frame1, pos1, frame2, pos2)
+    base = _template(row1)
     for i in range(1, dt):
         x, y = interpolator(frame1+i)
         newdata = base.copy()
@@ -93,12 +93,12 @@ def interpolate_moving(frame1, ball1, vel1, frame2, ball2, vel2, output):
         newdata["field_y"] = y
         output.append(newdata)
 
-def interpolate_still(ball1, ball2, dt, frame1, output):
-    p1 = _pos(ball1)
-    p2 = _pos(ball2)
-    base = _template(ball1)
+def interpolate_still(row1, row2, dt, frame1, output):
+    pos1 = _pos(row1)
+    pos2 = _pos(row2)
+    base = _template(row1)
     for i in range(1, dt):
-        x, y = _jump_interp(p1, p2, i/dt)
+        x, y = _jump_interp(pos1, pos2, i/dt)
         newdata = base.copy()
         newdata["frame"] = frame1 + i
         newdata["field_x"] = x
