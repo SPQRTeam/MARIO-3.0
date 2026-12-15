@@ -2,7 +2,8 @@ import ast
 import numpy as np
 import pandas as pd
 
-import src.post_process.sincrolog.s2_src.interpolate_ball as interpolation
+import src.post_process.sincrolog.s2_src.interpolate_ball as ball_interpolation
+import src.post_process.sincrolog.s2_src.interpolate_robot as robot_interpolation
 import src.post_process.sincrolog.s2_src.process_colors as colors
 
 def main(section_name, config):
@@ -29,7 +30,8 @@ def main(section_name, config):
             df.drop(index=partial_df.index, inplace=True)
 
     df = colors.go(df, config, section_name)
-    df = interpolation.go(df, config)
+    df = ball_interpolation.go(df, config)
+    df = robot_interpolation.go(df, config)
 
     reordered_columns = list(df.columns)
     reordered_columns.remove("bounding_box_in_image_space")

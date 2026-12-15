@@ -206,6 +206,10 @@ class MarioConfig(Munch):
         return self.processing.fps * self.mario_postprocessing.max_secs_for_still_ball_interp
     
     @property
+    def max_frames_for_robot_interp(self):
+        return self.processing.fps * self.mario_postprocessing.max_secs_for_robot_interp
+    
+    @property
     def trackcolor_window_length(self):
         return self.processing.fps * self.mario_postprocessing.trackcolor_window_length_secs
     
