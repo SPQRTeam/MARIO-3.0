@@ -33,20 +33,14 @@ def main(section_name, config):
 
     df = colors.go(df, config, section_name)
     df = ball_interpolation.go(df, config)
+    import time
+    t0 = time.perf_counter()
     df = robot_interpolation.go(df, config)
+    print("Time:", time.perf_counter() - t0)
 
     reordered_columns = list(df.columns)
     reordered_columns.remove("bounding_box_in_image_space")
     reordered_columns.append("bounding_box_in_image_space")
     df = df.reindex(columns=reordered_columns)
-
-    # this is just for diffing, can be commented out for performance
-    def format_sorted_set(x):
-        if not isinstance(x, set):
-            return x
-        if not x:
-            return "set()"
-        return "{" + ", ".join(repr(el) for el in sorted(x)) + "}"
-    df["color"] = df["color"].apply(format_sorted_set)
 
     df.to_csv(paths.mario_post_step2_csv, header=True, index=False)

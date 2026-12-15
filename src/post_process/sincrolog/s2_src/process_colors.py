@@ -1,6 +1,15 @@
 from collections import Counter
 import tqdm
 
+# this is just for diffing, can be ignored out for performance
+SORT_COLOR_SET = True
+def format_sorted_set(x):
+    if not isinstance(x, set):
+        raise ValueError(f"Expected a set, got {type(x)}: {x}")
+    if not x:
+        return "set()"
+    return "{" + ", ".join(repr(el) for el in sorted(x)) + "}"
+
 class Neotrack:
     def __init__(self, color):
         self.color = color
@@ -57,7 +66,11 @@ class _ColorProcessor:
                 i += 1
 
     def _writeout(self, indices, color):
-        self.output_df.loc[indices, ("id", "color")] = (self.next_id, str(color))
+        if SORT_COLOR_SET:
+            color_str = format_sorted_set(color)
+        else:
+            color_str = str(color)
+        self.output_df.loc[indices, ("id", "color")] = (self.next_id, color_str)
         self.next_id += 1
 
     def go(self, use_progressbar=True):
