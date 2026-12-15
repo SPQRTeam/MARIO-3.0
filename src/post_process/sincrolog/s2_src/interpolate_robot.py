@@ -33,7 +33,6 @@ def _process_robot(robotdf, config):
     return interpolation_rows
 
 def go(df, config):
-    print(config.max_frames_for_robot_interp)
     allbotsdf = df[df['type'] == 'robot']
     interpolation_rows = []
     for _, robotdf in allbotsdf.groupby('id', sort=False):

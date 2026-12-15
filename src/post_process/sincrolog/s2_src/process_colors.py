@@ -1,8 +1,8 @@
 from collections import Counter
 import tqdm
 
-# this is just for diffing, can be ignored out for performance
-SORT_COLOR_SET = True
+# this is just for diffing, can be ignored for performance
+SORT_COLOR_SET = False
 def format_sorted_set(x):
     if not isinstance(x, set):
         raise ValueError(f"Expected a set, got {type(x)}: {x}")
@@ -73,7 +73,7 @@ class _ColorProcessor:
         self.output_df.loc[indices, ("id", "color")] = (self.next_id, color_str)
         self.next_id += 1
 
-    def go(self, use_progressbar=True):
+    def go(self, use_progressbar=False):
         grouped = self.input_df.groupby("id", sort=False)["color"]
         if use_progressbar:
             grouped = tqdm.tqdm(grouped, desc=f"step2-color for {self.section_name}")

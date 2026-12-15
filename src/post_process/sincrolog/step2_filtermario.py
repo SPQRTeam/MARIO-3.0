@@ -7,6 +7,7 @@ import src.post_process.sincrolog.s2_src.interpolate_robot as robot_interpolatio
 import src.post_process.sincrolog.s2_src.process_colors as colors
 
 def main(section_name, config):
+    print("step2 for", section_name)
     paths = config.get_paths(mario_section_name=section_name)
     df = pd.read_csv(
         paths.mario_csv,
@@ -33,10 +34,7 @@ def main(section_name, config):
 
     df = colors.go(df, config, section_name)
     df = ball_interpolation.go(df, config)
-    import time
-    t0 = time.perf_counter()
     df = robot_interpolation.go(df, config)
-    print("Time:", time.perf_counter() - t0)
 
     reordered_columns = list(df.columns)
     reordered_columns.remove("bounding_box_in_image_space")
