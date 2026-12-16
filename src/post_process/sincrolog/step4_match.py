@@ -216,7 +216,7 @@ def main(section_name, time_limit, config):
 
     team_map = utils.extract_team_mapping_from_yaml(paths.gameinfo)
 
-    match_robot.setup_logger(paths)
+    match_robot.setup_logger(paths, level=config.logging.level)
 
     mario_df = pd.read_csv(
         paths.mario_post_step2_csv,

@@ -5,6 +5,7 @@ import logging
 
 Candidate = namedtuple('Candidate', ['cost', 'robot_key', 'mario_id', 'distance'])
 
+logger = logging.getLogger(__name__)
 blabbing_logger = logging.getLogger(__name__ + "BLAH")
 
 def get_gc_robot_color(team, player, team_map):
@@ -323,7 +324,7 @@ def compute_candidates(robots_to_assign, gc_state_active, updated_loss_times, cu
         if gc_robot_data.empty: 
             continue
         gc_pos = gc_robot_data.iloc[0][['x', 'y']].values
-        for_the_logger = f"\n    Computing candidates for {robot_key}\n"
+        logger.debug("    Computing candidates for %s", robot_key)
 
         # Use the flipped position if the robot is flipped
         is_flipped = gc_flipped_state.get(robot_key, False)
@@ -348,9 +349,9 @@ def compute_candidates(robots_to_assign, gc_state_active, updated_loss_times, cu
         gc_robot_color = get_gc_robot_color(robot_key[0], robot_key[1], team_map)
         gc_color_same = config.vision_config.equivalent_colors(gc_robot_color)
 
-        for_the_logger += f"    GC robot color: {gc_robot_color}\n"
-        for_the_logger += f"    GC color equivalents: {gc_color_same}\n"
-        for_the_logger += f"    Available MARIO robots: {len(available_mario_robots)}\n"
+        logger.debug("    GC robot color: %s", gc_robot_color)
+        logger.debug("    GC color equivalents: %s", gc_color_same)
+        logger.debug("    Available MARIO robots: %d", len(available_mario_robots))
 
         for _, mario_robot in available_mario_robots.iterrows():
             mario_pos = mario_robot[['field_x', 'field_y']].values
@@ -364,8 +365,8 @@ def compute_candidates(robots_to_assign, gc_state_active, updated_loss_times, cu
                     mario_colors = mario_color_data.iloc[0]['color']  # color list 
                     assert isinstance(mario_colors, (set, list, tuple))  # i.e. not a string or some other scalar
 
-                    for_the_logger += f"    Checking MARIO ID {mario_id}:\n"
-                    for_the_logger += f"        MARIO colors: {mario_colors}\n"
+                    logger.debug("    Checking MARIO ID %s:", mario_id)
+                    logger.debug("        MARIO colors: %s", mario_colors)
                     
                     # check if at least one of the MARIO colors matches the GC robot color
                     color_match = False
@@ -373,16 +374,16 @@ def compute_candidates(robots_to_assign, gc_state_active, updated_loss_times, cu
                         mario_color_same = config.vision_config.equivalent_colors(mario_color)
                         if gc_color_same & mario_color_same:  
                             color_match = True
-                            for_the_logger += f"        COLOR MATCH: {mario_color} -> {mario_color_same}\n"
+                            logger.debug("        COLOR MATCH: %s -> %s", mario_color, mario_color_same)
                             break
                         else:
-                            for_the_logger += f"        No match: {mario_color} -> {mario_color_same}\n"
+                            logger.debug("        No match: %s -> %s", mario_color, mario_color_same)
 
                     if not color_match:
-                        for_the_logger += f"        REJECTED for color mismatch\n"
+                        logger.debug("        REJECTED for color mismatch")
                         continue  # Skip this candidate
                     else:
-                        for_the_logger += f"        ACCEPTED for color match\n"
+                        logger.debug("        ACCEPTED for color match")
 
             # Use the flipped position if the robot is flipped
             distance = np.linalg.norm(gc_pos_for_search - mario_pos)
@@ -396,10 +397,8 @@ def compute_candidates(robots_to_assign, gc_state_active, updated_loss_times, cu
                 cost = calculate_assignment_cost(
                     future_positions, gc_trajectory, current_time, distance, s_config
                 )
-                for_the_logger += f"        CANDIDATE: distance={distance:.1f}, cost={cost:.1f}\n"
+                logger.debug("        CANDIDATE: distance=%.1f, cost=%.1f", distance, cost)
                 all_candidates.append(Candidate(cost, robot_key, mario_robot.id, distance))
-
-        logging.getLogger(__name__).debug(for_the_logger)
                 
     return all_candidates
 
@@ -443,13 +442,19 @@ def assign_with_hungarian(all_candidates, updated_assignments, updated_gc_only, 
                 last_associated_mario_pos[robot_key] = mario_row.iloc[-1][['field_x', 'field_y']].values
 
 
-def setup_logger(paths):
-    logger = logging.getLogger(__name__)
-    logger.setLevel(logging.DEBUG)
+def setup_logger(paths, level):
+    if isinstance(level, str):
+        level = getattr(logging, level.upper())
+
+    for handler in list(logger.handlers):
+        logger.removeHandler(handler)
+        handler.close()
+
+    logger.setLevel(level)
     logger.propagate = False
-    if not logger.handlers:  # for itempotency
+    if level <= logging.INFO:
         file_handler = logging.FileHandler(paths.sincrolog_output_dir / 'match_robot_log.txt', mode='w')
-        file_handler.setLevel(logging.DEBUG)
+        file_handler.setLevel(level)
         formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
         file_handler.setFormatter(formatter)
         logger.addHandler(file_handler)
@@ -515,18 +520,27 @@ def update_assignments_manually(
             association_frame_count[robot_key] = 0
             last_associated_mario_pos[robot_key] = last_associated_mario_pos.get(robot_key)
 
-    logger = logging.getLogger(__name__)
-    logger.info(f"""
-        FRAME {current_frame}\t(time {_frame_to_mmss(current_frame)})
-        robots_to_assign {robots_to_assign}
-        mario_robots\n{mario_robots}
-        gc_state_active\n{gc_state_active}
-        gc_only {gc_only}
-        candidates {all_candidates}
-        current_assignments {current_assignments}
-        break_events {break_events}
-        
-    """)
+    logger.info(
+        """
+        FRAME %s\t(time %s)
+        robots_to_assign %s
+        mario_robots\n%s
+        gc_state_active\n%s
+        gc_only %s
+        candidates %s
+        current_assignments %s
+        break_events %s
+        """,
+        current_frame,
+        _frame_to_mmss(current_frame),
+        robots_to_assign,
+        mario_robots,
+        gc_state_active,
+        gc_only,
+        all_candidates,
+        current_assignments,
+        break_events,
+    )
     
 
     return current_assignments, gc_only, loss_times, last_associated_mario_pos, gc_flipped_state, break_events
