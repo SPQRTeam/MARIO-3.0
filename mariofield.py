@@ -96,6 +96,8 @@ def init(_gc_section_name):
             paths.merged_csv,
             converters={'bounding_box_in_image_space': ast.literal_eval},
         )
+        # just b/c I updated the position_source column, this might go away in time
+        assert sincrolog_df["position_source"].isin({"gc", "mario"}).all(), f"Unexpected position_source values: {set(sincrolog_df['position_source'].unique())}"
         sincrolog_index = mariofield_indices.LatestStateIndex(
             sincrolog_df, time_col="timestamp_ms", key_cols=("player", "team")
         )

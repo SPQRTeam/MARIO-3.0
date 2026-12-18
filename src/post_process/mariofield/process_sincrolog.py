@@ -25,7 +25,7 @@ def process_frame_sincrolog(frame, frame_idx, the_globals: MariofieldGlobals):
         s_row = s_frame[s_frame.mario_id == m_row.id]
         assert len(s_row) <= 1
         s_row = s_row.iloc[0] if not s_row.empty else None
-        if s_row is not None and s_row.position_source == "mario_dynamic":
+        if s_row is not None and s_row.position_source == "mario":
             is_flipped[(s_row.team, s_row.player)] = s_row.flipped
             is_associated[(s_row.team, s_row.player)] = True
             the_globals.draw.associated_mario_bb(
@@ -37,7 +37,7 @@ def process_frame_sincrolog(frame, frame_idx, the_globals: MariofieldGlobals):
                 theta=s_row.robot_theta,
             )
         else:
-            assert s_row is None or s_row.position_source == "gc_mario_gap" or "mario" not in s_row.position_source
+            assert s_row is None or s_row.position_source == "gc", f"Unexpected position_source: {s_row.position_source}"
             the_globals.draw.free_mario_bb(
                 frame=frame,
                 bounding_box=m_row.bounding_box_in_image_space,
@@ -62,14 +62,14 @@ def process_frame_sincrolog(frame, frame_idx, the_globals: MariofieldGlobals):
         assert len(s_row) == 1, f"{frame_idx} {s_frame.timestamp_ms} {g_row.gametime} {g_row.team} {g_row.player} {s_row.position_source}"
         s_row = s_row.iloc[0]
         if is_associated[(g_row.team, g_row.player)]:
-            assert s_row.position_source == "mario_dynamic"
+            assert s_row.position_source == "mario"
             the_globals.draw.small_gc_pose(
                 frame=frame,
                 xy=(g_row.x, g_row.y),
                 color=the_globals.team_colors[g_row.team],
             )
         else:
-            assert "gc" in s_row.position_source, f"{s_row.timestamp_ms} {g_row.gametime} {s_row.team} {s_row.player} {s_row.position_source}"
+            assert s_row.position_source == "gc", f"{s_row.timestamp_ms} {g_row.gametime} {s_row.team} {s_row.player} {s_row.position_source}"
             the_globals.draw.big_gc_pose(
                 frame=frame,
                 xy=(s_row.robot_x, s_row.robot_y),

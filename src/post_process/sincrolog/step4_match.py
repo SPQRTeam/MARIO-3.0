@@ -134,8 +134,8 @@ def merge_datasets_with_manual_reassignment(gc_fixed_penalties, mario_df, assign
             ball_x, ball_y = mario_frame.ball.x, mario_frame.ball.y
 
         for robot_key, gc_robot in gc_state.robots.items():
-            # TODO vorrei che position_source fosse solo gc o mario e semmai mettere colonne in più per i casi particolari
-            final_x, final_y, position_source = gc_robot.x, gc_robot.y, 'gc'
+            final_x, final_y = gc_robot.x, gc_robot.y
+            position_source = 'gc'
             bounding_box_in_image_space = "()"
 
             mario_id = current_assignments.get(robot_key, None)
@@ -144,9 +144,9 @@ def merge_datasets_with_manual_reassignment(gc_fixed_penalties, mario_df, assign
                 if mario_robot is not None:
                     final_x, final_y = mario_robot.x, mario_robot.y
                     bounding_box_in_image_space = mario_robot.bbox
-                    position_source = 'mario_dynamic'
-                else:
-                    position_source = 'gc_mario_gap'
+                    position_source = 'mario'
+                # there used to be a 'gc_mario_gap' for position_source if mario_id is not None but mario_robot is None,
+                # that is not represented as a 'gc' row with a non-null mario_id
 
             flipped_flag = gc_flipped_state.get(robot_key, False)
 

@@ -16,8 +16,8 @@ def process_frame_fused(frame, frame_idx, the_globals: MariofieldGlobals):
     # MARIO-robots
     for row in the_globals.sincrolog_index.at(timestamp):
         is_flipped[(row.team, row.player)] = row.flipped
-        if row.position_source != "mario_dynamic":
-            assert row.position_source == "gc_mario_gap" or "mario" not in row.position_source
+        if row.position_source != "mario":
+            assert row.position_source == "gc", f"Unexpected position_source: {row.position_source}"
             continue
         the_globals.draw.associated_mario_bb(
             frame=frame, 
