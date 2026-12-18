@@ -3,7 +3,7 @@ import ast
 import pandas as pd
 import numpy as np
 from scipy.spatial.distance import cdist
-from scipy.optimize import linear_sum_assignment 
+from scipy.optimize import linear_sum_assignment
 import src.post_process.sincrolog.s4_src.match_ball as match_ball
 from src.post_process.sincrolog.s4_src.match_data_gc import GCLightweightDS
 from src.post_process.sincrolog.s4_src.match_data_mario import MarioLightweightDS
@@ -19,21 +19,21 @@ def calculate_assignments_at_start_of_play(gc_fixed_penalties, mario_df, time, s
     # Usa il dataset corretto per le assegnazioni
     final_gc_state = utils.get_gc_state_at_time(gc_fixed_penalties, time)
     gc_on_field = final_gc_state[(final_gc_state.penalized == False) & (final_gc_state.x.notna())].copy()
-    
+
     mario_frame = mario_df[(mario_df.gametime >= time - 100) & (mario_df.gametime <= time + 2000)]
     mario_robots = mario_frame[mario_frame.type == 'robot'].groupby('id').last().reset_index()
-    
+
     assignments = {}
     gc_only_robots = set()
-    
+
     if not gc_on_field.empty and not mario_robots.empty:
         # LOGICA HUNGARIAN
         gc_positions = gc_on_field[['x', 'y']].values
         mario_positions = mario_robots[['field_x', 'field_y']].values
         distance_matrix = cdist(gc_positions, mario_positions)
-        
+
         row_ind, col_ind = linear_sum_assignment(distance_matrix)
-        
+
         assigned_gc_indices = set()
 
         for r, c in zip(row_ind, col_ind):
@@ -42,14 +42,14 @@ def calculate_assignments_at_start_of_play(gc_fixed_penalties, mario_df, time, s
                 mario_robot = mario_robots.iloc[c]
                 assignments[(int(gc_robot.team), int(gc_robot.player))] = int(mario_robot.id)
                 assigned_gc_indices.add(r)
-        
+
         unassigned_gc_indices = set(range(len(gc_on_field))) - assigned_gc_indices
         for r_idx in unassigned_gc_indices:
             gc_robot = gc_on_field.iloc[r_idx]
             gc_only_robots.add((int(gc_robot.team), int(gc_robot.player)))
     else:
         gc_only_robots = {(r.team, r.player) for _, r in gc_on_field.iterrows()}
-    
+
     mario_balls = mario_frame[mario_frame.type == 'ball']
     if len(mario_balls) == 1:
         initial_ball = (mario_balls.iloc[0].field_x, mario_balls.iloc[0].field_y, mario_balls.iloc[0].gametime)
@@ -74,7 +74,7 @@ def calculate_assignments_at_start_of_play(gc_fixed_penalties, mario_df, time, s
 
 
 def local_to_global(robot_x, robot_y, robot_theta, local_x, local_y):
-    
+
     global_x = robot_x + local_x * np.cos(robot_theta) - local_y * np.sin(robot_theta)
     global_y = robot_y + local_x * np.sin(robot_theta) + local_y * np.cos(robot_theta)
     return global_x, global_y
@@ -98,7 +98,7 @@ def merge_datasets_with_manual_reassignment(gc_fixed_penalties, mario_df, assign
     current_assignments = initial_assignments.copy()
     current_gc_only = initial_gc_only.copy()
     robot_loss_times = {}
-    gc_flipped_state = {} 
+    gc_flipped_state = {}
     ball_x = None
     ball_y = None
 
@@ -172,22 +172,22 @@ def flip_gc_robot_origin(gc_df, robots_to_flip, intervals):
     Flippa i robot specificati rispetto all'origine (0,0) negli intervalli di tempo dati.
     """
     logger.info(f"[DEBUG] Flippando robot {robots_to_flip} negli intervalli {intervals}")
-    
+
     for robot_key in robots_to_flip:
         team, player = robot_key
         robot_mask = (gc_df.team == team) & (gc_df.player == player)
-        
+
         for start_time, end_time in intervals:
             time_mask = (gc_df.gametime >= start_time) & (gc_df.gametime <= end_time)
             combined_mask = robot_mask & time_mask
-            
+
             if combined_mask.sum() > 0:
                 logger.info(f"  Flippando robot ({team}, {player}) da {start_time}ms a {end_time}ms ({combined_mask.sum()} frame)")
-                
+
                 # Flippa le coordinate rispetto all'origine
                 gc_df.loc[combined_mask, 'x'] = -gc_df.loc[combined_mask, 'x']
                 gc_df.loc[combined_mask, 'y'] = -gc_df.loc[combined_mask, 'y']
-                
+
                 # Flippa anche l'orientazione
                 gc_df.loc[combined_mask, 'theta'] = (gc_df.loc[combined_mask, 'theta'] + np.pi) % (2 * np.pi)
 
@@ -208,11 +208,10 @@ def main(section_name, time_limit, config):
 
     match_robot.setup_logger(paths, level=config.logging.level)
 
-    mario_df = pd.read_csv(
-        paths.mario_post_step2_csv,
-        converters={'color': ast.literal_eval},
-    )
-    
+    mario_df = pd.read_csv(paths.mario_post_step2_csv)
+    unique_colors = {s: ast.literal_eval(s) for s in mario_df["color"].unique()}
+    mario_df["color"] = mario_df["color"].map(unique_colors)
+
     mario_df["videotime"] = (mario_df.frame / config.processing.fps) * 1000
     mario_df["gametime"] = mario_df.videotime - params["manual"]["mario_start_time"]
 
