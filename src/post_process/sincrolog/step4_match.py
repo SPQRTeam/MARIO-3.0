@@ -130,11 +130,11 @@ def merge_datasets_with_manual_reassignment(gc_fixed_penalties, mario_df, assign
 
         global_playing = gc_state.is_playing
 
-        if mario_frame.ball_pos is not None:
-            ball_x, ball_y = mario_frame.ball_pos
+        if mario_frame.ball is not None:
+            ball_x, ball_y = mario_frame.ball.x, mario_frame.ball.y
 
         for robot_key, gc_robot in gc_state.robots.items():
-            # TODO vorrei che position_source fosse solo gc o mario e semmai mettere colonne in pi`u per i casi particolari`
+            # TODO vorrei che position_source fosse solo gc o mario e semmai mettere colonne in più per i casi particolari
             final_x, final_y, position_source = gc_robot.x, gc_robot.y, 'gc'
             bounding_box_in_image_space = "()"
 

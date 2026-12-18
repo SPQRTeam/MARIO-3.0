@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from .match_data_utils import empty_1d, empty_2d
+from .match_data_common import slice_trajectory
 
 
 @dataclass(slots=True, frozen=True)
@@ -145,8 +145,4 @@ class GCLightweightDS:
     def get_future_trajectory(self, robot_key: tuple[int, int], current_time: float, window_ms: float) -> tuple[np.ndarray, np.ndarray]:
         """Return sorted (times, xy) arrays for GC messages in [current_time, current_time + window_ms]."""
         times, xy = self._tracks[robot_key]
-        lo = np.searchsorted(times, current_time, side='left')
-        hi = np.searchsorted(times, current_time + window_ms, side='right')
-        if lo >= hi:
-            return empty_1d(), empty_2d()
-        return times[lo:hi], xy[lo:hi]
+        return slice_trajectory(times, xy, current_time, current_time + window_ms, include_start=True)

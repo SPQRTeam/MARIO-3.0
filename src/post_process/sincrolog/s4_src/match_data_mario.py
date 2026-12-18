@@ -9,7 +9,7 @@ from typing import Any, Iterator
 import numpy as np
 import pandas as pd
 
-from .match_data_utils import empty_1d, empty_2d
+from .match_data_common import slice_trajectory
 
 
 @dataclass(slots=True, frozen=True)
@@ -26,7 +26,7 @@ class MarioFrame:
     frame: int
     timestamp: float
     robots: dict[int, MarioDetection]
-    ball_pos: tuple[float, float] | None  # TODO turn into detection
+    ball: MarioDetection | None
 
     def unassigned_robots(self, assigned_ids: set[int] | Any) -> list[MarioDetection]:
         return [
@@ -41,25 +41,25 @@ class MarioFrame:
             return max_distance
         return min(max_distance, *(math.hypot(r.x - x, r.y - y) for r in self.robots.values()))
 
-# TODO put in MarioFrame
-def _build_frame(frame: int, timestamp: float, detections: list[MarioDetection]) -> MarioFrame:
-    robots: dict[int, MarioDetection] = {}
-    ball_pos: tuple[float, float] | None = None
+    @classmethod
+    def from_detections(cls, frame: int, timestamp: float, detections: list[MarioDetection]) -> MarioFrame:
+        robots: dict[int, MarioDetection] = {}
+        ball: MarioDetection | None = None
 
-    for det in detections:
-        if det.type == 'robot':
-            assert det.id not in robots, f"Duplicate robot id {det.id} in frame {frame}"
-            robots[det.id] = det
-        elif det.type == 'ball' and ball_pos is None:
-            # TODO maybe step2 should ensure theres at most 1 ball via some smart stuff
-            ball_pos = (det.x, det.y)
+        for det in detections:
+            if det.type == 'robot':
+                assert det.id not in robots, f"Duplicate robot id {det.id} in frame {frame}"
+                robots[det.id] = det
+            elif det.type == 'ball' and ball is None:
+                # TODO maybe step2 should ensure theres at most 1 ball via some smart stuff
+                ball = det
 
-    return MarioFrame(
-        frame=frame,
-        timestamp=timestamp,
-        robots=robots,
-        ball_pos=ball_pos,
-    )
+        return cls(
+            frame=frame,
+            timestamp=timestamp,
+            robots=robots,
+            ball=ball,
+        )
 
 
 class MarioLightweightDS:
@@ -96,7 +96,7 @@ class MarioLightweightDS:
             gametime_rows[gametime].append(MarioDetection(id=mario_id, type=mario_type, x=field_x, y=field_y, bbox=bbox))
 
         self._frames = [
-            _build_frame(frame_i, frame_first_gametime[frame_i], gametime_rows[frame_first_gametime[frame_i]])
+            MarioFrame.from_detections(frame_i, frame_first_gametime[frame_i], gametime_rows[frame_first_gametime[frame_i]])
             for frame_i in sorted(frame_first_gametime.keys())
         ]
 
@@ -128,11 +128,7 @@ class MarioLightweightDS:
     def get_future_trajectory(self, mario_id: int, current_time: float, window_ms: float) -> tuple[np.ndarray, np.ndarray]:
         """Return sorted (times, xy) arrays for detections in (current_time, current_time + window_ms]."""
         times, xy = self._tracks[mario_id]
-        lo = np.searchsorted(times, current_time, side='right')
-        hi = np.searchsorted(times, current_time + window_ms, side='right')
-        if lo >= hi:
-            return empty_1d(), empty_2d()
-        return times[lo:hi], xy[lo:hi]
+        return slice_trajectory(times, xy, current_time, current_time + window_ms, include_start=False)
 
     def get_pos_at(self, mario_id: int, max_time: float) -> tuple[float, float] | None:
         """Return the last (x, y) for mario_id with gametime <= max_time, or None."""
@@ -142,20 +138,16 @@ class MarioLightweightDS:
             return None
         return (float(xy[idx, 0]), float(xy[idx, 1]))
 
-    # TODO the need for equiv_color_config_cache is dubious but i wanna make at least one commit first
     @cached_property
     def equivalent_colors(self) -> dict[int, set[str]]:
         """Map each mario_id to the union of its equivalent color names."""
         if self._vision_config is None:
             raise ValueError("vision_config must be provided to MarioLightweightDS to resolve equivalent colors")
-        equiv_color_config_cache: dict[str, set[str]] = {}
         result: dict[int, set[str]] = {}
         for mario_id, colors_raw in self.colors.items():
             assert isinstance(colors_raw, set)
             equiv: set[str] = set()
             for c in colors_raw:
-                if c not in equiv_color_config_cache:
-                    equiv_color_config_cache[c] = self._vision_config.equivalent_colors(c)
-                equiv |= equiv_color_config_cache[c]
+                equiv |= self._vision_config.equivalent_colors(c)
             result[mario_id] = equiv
         return result
