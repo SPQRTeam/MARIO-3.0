@@ -5,6 +5,8 @@ import numpy as np
 from scipy.spatial.distance import cdist
 from scipy.optimize import linear_sum_assignment 
 import src.post_process.sincrolog.s4_src.match_ball as match_ball
+from src.post_process.sincrolog.s4_src.match_data_gc import GCLightweightDS
+from src.post_process.sincrolog.s4_src.match_data_mario import MarioLightweightDS
 import src.post_process.sincrolog.s4_src.match_robot as match_robot
 import json
 import src.utils as utils
@@ -81,78 +83,67 @@ def merge_datasets_with_manual_reassignment(gc_fixed_penalties, mario_df, assign
     """
     Merge GC and MARIO datasets using manual reassignment data.
     """
-    # DEBUG
-    debug_robots = {(13, 1), (13, 2), (13, 3), (13, 6)}
+    # Convert pandas dataframes to ligher data structures
+    gc_data = GCLightweightDS(gc_fixed_penalties)
+    mario_data = MarioLightweightDS(mario_df, vision_config=config.vision_config)
+
     results = []
     initial_assignments = assignment_data['assignments']
-    last_associated_mario_pos = {}
-    for robot_key, mario_id in initial_assignments.items():
-        mario_row = mario_df[(mario_df.id == mario_id) & (mario_df.gametime <= 0)]
-        if not mario_row.empty:
-            last_associated_mario_pos[robot_key] = mario_row.iloc[-1][['field_x', 'field_y']].values
-        else:
-            last_associated_mario_pos[robot_key] = None
+    last_associated_mario_pos = {
+        robot_key: mario_data.get_pos_at(mario_id, 0)
+        for robot_key, mario_id in initial_assignments.items()
+    }
     initial_gc_only = assignment_data['gc_only']
 
     current_assignments = initial_assignments.copy()
     current_gc_only = initial_gc_only.copy()
     robot_loss_times = {}
     gc_flipped_state = {} 
-    timestamps = sorted(mario_df['gametime'].unique())
-    frame_indices = sorted(mario_df['frame'].unique())
-    max_gc_time = gc_fixed_penalties.gametime.max()
-    timestamps = [t for t in timestamps if 0 <= t <= max_gc_time]
     ball_x = None
     ball_y = None
 
-
-    logger.info(f"--- Inizio Merge Manuale ({len(timestamps)} frames) ---")
+    valid_frame_count = mario_data.count_frames_in_range(0, gc_data.max_gametime)
+    logger.info(f"--- Inizio Merge Manuale ({valid_frame_count} frames) ---")
     association_frame_count = {}
     break_events = []
-    frame_indices_tqdm = tqdm.tqdm(enumerate(frame_indices), total=len(frame_indices), desc=f"step4 for {section_name}")
-    for i, frame in frame_indices_tqdm:
-        mario_row = mario_df[mario_df['frame'] == frame].iloc[0]
-        timestamp = mario_row['gametime']
-        frame_indices_tqdm.set_postfix_str(f"gametime: {timestamp/1000:.2f}s")
-        if time_limit > 0 and timestamp > time_limit*1000:
-           break
-        if timestamp < 0 or timestamp > gc_fixed_penalties.gametime.max():
+
+    frames_tqdm = tqdm.tqdm(mario_data.iter_frames(), total=len(mario_data), desc=f"step4 for {section_name}")
+    for mario_frame in frames_tqdm:
+        frame_n = mario_frame.frame
+        timestamp = mario_frame.timestamp
+        frames_tqdm.set_postfix_str(f"gametime: {timestamp/1000:.2f}s", refresh=False)
+        if time_limit > 0 and timestamp > time_limit * 1000:
+            break
+        if timestamp < 0 or timestamp > gc_data.max_gametime:
             continue
 
-
-        gc_state = utils.get_gc_state_at_time(gc_fixed_penalties, timestamp)
-        mario_state = utils.get_mario_state_at_time(mario_df, timestamp)
+        gc_state = gc_data.state_at(timestamp)
 
         current_assignments, current_gc_only, robot_loss_times, last_associated_mario_pos, gc_flipped_state, break_events = match_robot.update_assignments_manually(
-            gc_fixed_penalties, mario_df, current_assignments, current_gc_only,
-            robot_loss_times, timestamp, last_associated_mario_pos, gc_state, mario_state,
-            association_frame_count, gc_flipped_state, frame, break_events, team_map, config,
-            ##### passo come argomento gc_state e mario_state per evitare di ricalcolarlo
-            ##### idem per team_map
+            gc_data, mario_data, current_assignments, current_gc_only,
+            robot_loss_times, timestamp, last_associated_mario_pos, gc_state, mario_frame,
+            association_frame_count, gc_flipped_state, frame_n, break_events, team_map, config,
         )
 
-        if gc_state.empty: 
+        if gc_state.is_empty:
             continue
-        
-        global_playing = gc_state.playing.any()
-        
- 
-        mario_balls = mario_state[mario_state.type == 'ball']
-        if not mario_balls.empty:
-            ball_x, ball_y = mario_balls.iloc[0].field_x, mario_balls.iloc[0].field_y
-        
-        for _, gc_robot in gc_state.iterrows():
-            
-            robot_key = (int(gc_robot.team), int(gc_robot.player))
+
+        global_playing = gc_state.is_playing
+
+        if mario_frame.ball_pos is not None:
+            ball_x, ball_y = mario_frame.ball_pos
+
+        for robot_key, gc_robot in gc_state.robots.items():
+            # TODO vorrei che position_source fosse solo gc o mario e semmai mettere colonne in pi`u per i casi particolari`
             final_x, final_y, position_source = gc_robot.x, gc_robot.y, 'gc'
             bounding_box_in_image_space = "()"
-           
-            mario_id = current_assignments.get(robot_key)
+
+            mario_id = current_assignments.get(robot_key, None)
             if mario_id is not None:
-                mario_robot = mario_state[mario_state.id == mario_id]
-                if not mario_robot.empty:
-                    final_x, final_y = mario_robot.iloc[0].field_x, mario_robot.iloc[0].field_y
-                    bounding_box_in_image_space = mario_robot.iloc[0].bounding_box_in_image_space
+                mario_robot = mario_frame.robots.get(mario_id, None)
+                if mario_robot is not None:
+                    final_x, final_y = mario_robot.x, mario_robot.y
+                    bounding_box_in_image_space = mario_robot.bbox
                     position_source = 'mario_dynamic'
                 else:
                     position_source = 'gc_mario_gap'
@@ -160,18 +151,17 @@ def merge_datasets_with_manual_reassignment(gc_fixed_penalties, mario_df, assign
             flipped_flag = gc_flipped_state.get(robot_key, False)
 
             results.append({
-                'timestamp_ms': timestamp, 'frame_n': frame, 'team': gc_robot.team, 'player': gc_robot.player, 'mario_id': mario_id,
+                'timestamp_ms': timestamp, 'frame_n': frame_n, 'team': gc_robot.team, 'player': gc_robot.player, 'mario_id': mario_id,
                 'robot_x': final_x, 'robot_y': final_y, 'robot_theta': gc_robot.theta,
                 'ball_x': ball_x, 'ball_y': ball_y, 'ball_age': gc_robot.ballage,
                 'robot_ball_x': gc_robot.ballx, 'robot_ball_y': gc_robot.bally,
                 'fallen': gc_robot.fallen, 'penalized': gc_robot.penalized,
                 'gamestate': gc_robot.gamestate, 'playing': global_playing,
                 'position_source': position_source,
-                # Questo mi serve per la visualizzazione su video, se ti va puoi rendere l'inserimento condizionale con una flag
                 'bounding_box_in_image_space': bounding_box_in_image_space,
                 'flipped': flipped_flag
             })
-        
+
     logger.info("--- Merge Manuale Completato ---")
     return pd.DataFrame(results), pd.DataFrame(break_events)
 
