@@ -4,7 +4,6 @@ import pandas as pd
 import numpy as np
 from scipy.spatial.distance import cdist
 from scipy.optimize import linear_sum_assignment
-import src.post_process.sincrolog.s4_src.match_ball as match_ball
 from src.post_process.sincrolog.s4_src.match_data_gc import GCLightweightDS
 from src.post_process.sincrolog.s4_src.match_data_mario import MarioLightweightDS
 import src.post_process.sincrolog.s4_src.match_robot as match_robot
@@ -14,22 +13,24 @@ import src.utils as utils
 import logging
 logger = logging.getLogger(__name__)
 
-def calculate_assignments_at_start_of_play(gc_fixed_penalties, mario_df, time, s_config):
+def calculate_assignments_at_start_of_play(gc_data, mario_data, time, s_config):
 
     # Usa il dataset corretto per le assegnazioni
-    final_gc_state = utils.get_gc_state_at_time(gc_fixed_penalties, time)
-    gc_on_field = final_gc_state[(final_gc_state.penalized == False) & (final_gc_state.x.notna())].copy()
+    gc_on_field = list(gc_data.state_at(time).active.values())
 
-    mario_frame = mario_df[(mario_df.gametime >= time - 100) & (mario_df.gametime <= time + 2000)]
-    mario_robots = mario_frame[mario_frame.type == 'robot'].groupby('id').last().reset_index()
+    mario_robots_by_id = {}
+    for frame in mario_data.iter_frames():
+        if time - 100 <= frame.timestamp <= time + 2000:
+            mario_robots_by_id.update(frame.robots)
+    mario_robots = [mario_robots_by_id[mario_id] for mario_id in sorted(mario_robots_by_id.keys())]
 
     assignments = {}
     gc_only_robots = set()
 
-    if not gc_on_field.empty and not mario_robots.empty:
+    if gc_on_field and mario_robots:
         # LOGICA HUNGARIAN
-        gc_positions = gc_on_field[['x', 'y']].values
-        mario_positions = mario_robots[['field_x', 'field_y']].values
+        gc_positions = np.array([(r.x, r.y) for r in gc_on_field])
+        mario_positions = np.array([(r.x, r.y) for r in mario_robots])
         distance_matrix = cdist(gc_positions, mario_positions)
 
         row_ind, col_ind = linear_sum_assignment(distance_matrix)
@@ -38,38 +39,22 @@ def calculate_assignments_at_start_of_play(gc_fixed_penalties, mario_df, time, s
 
         for r, c in zip(row_ind, col_ind):
             if distance_matrix[r, c] < s_config.distance_threshold_initial:
-                gc_robot = gc_on_field.iloc[r]
-                mario_robot = mario_robots.iloc[c]
-                assignments[(int(gc_robot.team), int(gc_robot.player))] = int(mario_robot.id)
+                gc_robot = gc_on_field[r]
+                mario_robot = mario_robots[c]
+                assignments[gc_robot.key] = mario_robot.id
                 assigned_gc_indices.add(r)
 
         unassigned_gc_indices = set(range(len(gc_on_field))) - assigned_gc_indices
         for r_idx in unassigned_gc_indices:
-            gc_robot = gc_on_field.iloc[r_idx]
-            gc_only_robots.add((int(gc_robot.team), int(gc_robot.player)))
+            gc_only_robots.add(gc_on_field[r_idx].key)
     else:
-        gc_only_robots = {(r.team, r.player) for _, r in gc_on_field.iterrows()}
+        gc_only_robots = {r.key for r in gc_on_field}
 
-    mario_balls = mario_frame[mario_frame.type == 'ball']
-    if len(mario_balls) == 1:
-        initial_ball = (mario_balls.iloc[0].field_x, mario_balls.iloc[0].field_y, mario_balls.iloc[0].gametime)
-        ball_source = 'mario'
-    elif len(mario_balls) > 1:
-
-        initial_ball = (mario_balls.iloc[0].field_x, mario_balls.iloc[0].field_y, mario_balls.iloc[0].gametime)
-        ball_source = 'mario_multi'
-    else:
-        # Se non c'è palla MARIO, usa la logica GC (
-        gc_state = utils.get_gc_state_at_time(gc_fixed_penalties, time)
-        ball_x, ball_y, ball_source = match_ball.choose_ball_position(mario_frame, gc_state, None, None, time, s_config.max_ball_age, s_config.max_ball_jump)
-        initial_ball = (ball_x, ball_y, time)
+    # TODO ball logic (if any) goes here when we'll want to sincrolog the ball
 
     return {
         'assignments': assignments,
         'gc_only': gc_only_robots,
-        'corrected_gc_df': gc_fixed_penalties,
-        'initial_ball': initial_ball,
-        'ball_source': ball_source
     }
 
 
@@ -79,14 +64,10 @@ def local_to_global(robot_x, robot_y, robot_theta, local_x, local_y):
     global_y = robot_y + local_x * np.sin(robot_theta) + local_y * np.cos(robot_theta)
     return global_x, global_y
 
-def merge_datasets_with_manual_reassignment(gc_fixed_penalties, mario_df, assignment_data, time_limit, team_map, config, section_name):
+def merge_datasets_with_manual_reassignment(gc_data, mario_data, assignment_data, time_limit, team_map, config, section_name):
     """
     Merge GC and MARIO datasets using manual reassignment data.
     """
-    # Convert pandas dataframes to ligher data structures
-    gc_data = GCLightweightDS(gc_fixed_penalties)
-    mario_data = MarioLightweightDS(mario_df, vision_config=config.vision_config)
-
     results = []
     initial_assignments = assignment_data['assignments']
     last_associated_mario_pos = {
@@ -224,18 +205,17 @@ def main(section_name, time_limit, config):
         pd.DataFrame().to_csv(paths.merged_csv, index=False)
         return
 
-    assignment_data = calculate_assignments_at_start_of_play(gc_fixed_penalties, mario_df, 0, config.robot_config.sincrolog)
+    gc_data = GCLightweightDS(gc_fixed_penalties)
+    mario_data = MarioLightweightDS(mario_df, vision_config=config.vision_config)
+
+    assignment_data = calculate_assignments_at_start_of_play(gc_data, mario_data, 0, config.robot_config.sincrolog)
     logger.info("\n[DEBUG] ASSEGNAZIONI INIZIALI:")
     for robot_key, mario_id in assignment_data['assignments'].items():
         logger.info(f"  Robot {robot_key} → MARIO ID {mario_id}")
     logger.info(f"GC only (senza assegnazione): {assignment_data['gc_only']}\n")
-    # Costruisci il dataset della palla prima
-    initial_ball = assignment_data['initial_ball']
-    ball_source = assignment_data['ball_source']
 
-    merged_df, break_df = merge_datasets_with_manual_reassignment(gc_fixed_penalties, mario_df, assignment_data, time_limit, team_map, config, section_name)
-    # ball_df = match_ball.build_ball_dataset(mario_df, gc_fixed_penalties, initial_ball, ball_source, config.robot_config.sincrolog)
-    # ball_df.to_csv(paths.sincrolog_output_dir / "ball_dataset.csv", index=False)
+    merged_df, break_df = merge_datasets_with_manual_reassignment(gc_data, mario_data, assignment_data, time_limit, team_map, config, section_name)
+    # TODO sincrolog the ball sometime (and decide which should be made first so the other can use the first maybe)
 
     logger.info(f"[CONFIG] Salvando output in: {paths.merged_csv}")
     merged_df.to_csv(paths.merged_csv, index=False)
