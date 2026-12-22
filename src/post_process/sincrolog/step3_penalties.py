@@ -1,3 +1,4 @@
+import math
 import pandas as pd
 import numpy as np
 import json
@@ -18,64 +19,57 @@ def crash_condition(gc_df, max_absence_time=20000):
     If a robot is not detected for more than 20 seconds, consider it penalized from the very first moment it stops being detected.
     """
     corrected_gc_df = gc_df.copy()
-    gc_df_filtered = gc_df[gc_df.gametime >= 0].copy()
+    gc_df_filtered = gc_df[gc_df.gametime >= 0]
 
     logger.info(f"\n[CRASHED ROBOT] Robot absent for {max_absence_time/1000:.1f} seconds...")
 
-    all_robots = gc_df_filtered[['team', 'player']].drop_duplicates()
+    if gc_df_filtered.empty:
+        return corrected_gc_df
 
-    for _, robot_info in all_robots.iterrows():
-        team, player = robot_info.team, robot_info.player
-        robot_key = (team, player)
+    game_end_time = gc_df_filtered["gametime"].max()
 
-        # robot history
-        robot_history = gc_df_filtered[
-            (gc_df_filtered.team == team) &
-            (gc_df_filtered.player == player)
-        ].sort_values('gametime').copy()
-
+    for (team, player), robot_history in gc_df_filtered.groupby(["team", "player"], sort=False):
         if len(robot_history) < 2:
             continue
 
-        # Find long absence time
-        for i in range(1, len(robot_history)):
-            prev_time = robot_history.iloc[i-1].gametime
-            curr_time = robot_history.iloc[i].gametime
-            absence_duration = curr_time - prev_time
+        robot_key = (team, player)
+        times = np.sort(robot_history["gametime"].to_numpy())
+        gap_indices = np.flatnonzero(np.diff(times) > max_absence_time)
+        final_absence = game_end_time - times[-1]
+        has_final_crash = final_absence > max_absence_time
 
-            # If the absence is too long, consider the robot crashed from the previous moment
-            if absence_duration > max_absence_time:
-                crash_start_time = prev_time
-                crash_end_time = curr_time
+        if len(gap_indices) == 0 and not has_final_crash:
+            continue
 
-                logger.info(f"Robot {robot_key}: CRASHED from {crash_start_time/1000:.1f}s to {crash_end_time/1000:.1f}s (absence of {absence_duration/1000:.1f}s)")
+        robot_mask = (corrected_gc_df.team == team) & (corrected_gc_df.player == player)
 
-                # Mark all records from the moment of the crash until the return as penalized
-                robot_mask = (corrected_gc_df.team == team) & (corrected_gc_df.player == player)
-                crash_mask = robot_mask & (corrected_gc_df.gametime >= crash_start_time) & (corrected_gc_df.gametime < crash_end_time)
+        for idx in gap_indices:
+            crash_start_time = times[idx]
+            crash_end_time = times[idx + 1]
+            absence_duration = crash_end_time - crash_start_time
 
-                records_penalized = crash_mask.sum()
-                logger.info(f"{records_penalized} records marked as penalized during the absence")
+            logger.info(f"Robot {robot_key}: CRASHED from {crash_start_time/1000:.1f}s to {crash_end_time/1000:.1f}s (absence of {absence_duration/1000:.1f}s)")
 
-                corrected_gc_df.loc[crash_mask, 'penalized'] = True
+            # Mark all records from the moment of the crash until the return as penalized
+            crash_mask = robot_mask & (corrected_gc_df.gametime >= crash_start_time) & (corrected_gc_df.gametime < crash_end_time)
+
+            records_penalized = crash_mask.sum()
+            logger.info(f"{records_penalized} records marked as penalized during the absence")
+
+            corrected_gc_df.loc[crash_mask, 'penalized'] = True
 
         # Check if the robot disappears permanently at the end
-        if len(robot_history) > 0:
-            last_seen_time = robot_history.iloc[-1].gametime
-            game_end_time = gc_df_filtered.gametime.max()
-            final_absence = game_end_time - last_seen_time
+        if has_final_crash:
+            last_seen_time = times[-1]
+            logger.info(f"Robot {robot_key}: CRASHED DEFINITIVELY from {last_seen_time/1000:.1f}s to the end")
 
-            if final_absence > max_absence_time:
-                logger.info(f"Robot {robot_key}: CRASHED DEFINITIVELY from {last_seen_time/1000:.1f}s to the end")
+            # Mark all records as penalized from the final crash moment onward.
+            crash_mask = robot_mask & (corrected_gc_df.gametime >= last_seen_time)
 
-                # Mark all records as penalized from the final crash moment onward.
-                robot_mask = (corrected_gc_df.team == team) & (corrected_gc_df.player == player)
-                crash_mask = robot_mask & (corrected_gc_df.gametime >= last_seen_time)
+            records_penalized = crash_mask.sum()
+            logger.info(f" {records_penalized} records marked as penalized from the final crash")
 
-                records_penalized = crash_mask.sum()
-                logger.info(f" {records_penalized} records marked as penalized from the final crash")
-
-                corrected_gc_df.loc[crash_mask, 'penalized'] = True
+            corrected_gc_df.loc[crash_mask, 'penalized'] = True
 
     return corrected_gc_df
 
@@ -137,56 +131,69 @@ def filter_gc_after_penalty(gc_df, min_movement=500):
         DataFrame: gc_df filtered without the records of non-relocalized robots post-penalty
     """
     gc_df = gc_df.copy()
-    gc_df_filtered = gc_df[gc_df.gametime >= 0].copy()
+    gc_df_filtered = gc_df[gc_df.gametime >= 0]
 
     logger.info(f"\n[NON-RELOCALIZED ROBOTS] Detecting robots not relocalized after penalty...")
 
-    all_robots = gc_df_filtered[['team', 'player']].drop_duplicates()
-
     records_to_remove = []
 
-    for _, robot_info in all_robots.iterrows():
-        team, player = robot_info.team, robot_info.player
-        robot_key = (team, player)
-
-        robot_history = gc_df_filtered[
-            (gc_df_filtered.team == team) &
-            (gc_df_filtered.player == player)
-        ].sort_values('gametime').copy()
-
+    for (team, player), robot_history in gc_df_filtered.groupby(["team", "player"], sort=False):
+        # this needs at least two points in time to make sense
         if len(robot_history) < 2:
             continue
 
-        penalty_position = None
+        # if the robot was never penalized then there's nothing to do
+        penalized = robot_history["penalized"].to_numpy()
+        if not penalized.any():
+            continue
+
+        robot_key = (team, player)
+        gametimes = robot_history["gametime"].to_numpy()
+        xs = robot_history["x"].to_numpy()
+        ys = robot_history["y"].to_numpy()
+        idx_vals = robot_history.index.to_numpy()
+
+        if not (gametimes[:-1] <= gametimes[1:]).all():
+            order = np.argsort(gametimes, kind="mergesort")
+            gametimes = gametimes[order]
+            penalized = penalized[order]
+            xs = xs[order]
+            ys = ys[order]
+            idx_vals = idx_vals[order]
+
+        pen_x = None
+        pen_y = None
         penalty_end_time = None
 
-        for i in range(len(robot_history)):
-            current_row = robot_history.iloc[i]
-            is_penalized = current_row.penalized
-            current_pos = np.array([current_row.x, current_row.y])
-            current_time = current_row.gametime
+        for i in range(len(gametimes)):
+            is_penalized = penalized[i]
+            x = xs[i]
+            y = ys[i]
+            current_time = gametimes[i]
 
             if is_penalized:
                 # Save the last position during penalty
-                penalty_position = current_pos
+                pen_x = x
+                pen_y = y
                 penalty_end_time = None  # Reset
-            elif penalty_position is not None and penalty_end_time is None:
+            elif pen_x is not None and penalty_end_time is None:
                 # The robot has just exited the penalty
                 penalty_end_time = current_time
                 logger.info(f"Robot {robot_key}: exited penalty at {penalty_end_time/1000:.2f}s")
-                logger.info(f"Last penalty position: ({penalty_position[0]:.1f}, {penalty_position[1]:.1f})")
+                logger.info(f"Last penalty position: ({pen_x:.1f}, {pen_y:.1f})")
 
             # If the robot has exited the penalty but has not yet moved
             if penalty_end_time is not None and not is_penalized:
-                movement = np.linalg.norm(current_pos - penalty_position)
+                movement = math.hypot(x - pen_x, y - pen_y)
 
                 if movement < min_movement:
                     # The robot has not yet moved enough - remove this record
-                    records_to_remove.append(current_row.name)
+                    records_to_remove.append(idx_vals[i])
                 else:
                     # The robot has moved enough - it is re-localized
                     logger.info(f"Robot {robot_key} relocalized at {current_time/1000:.2f}s (moved {movement:.1f}mm)")
-                    penalty_position = None
+                    pen_x = None
+                    pen_y = None
                     penalty_end_time = None
 
     if records_to_remove:
@@ -196,25 +203,6 @@ def filter_gc_after_penalty(gc_df, min_movement=500):
         logger.info(f"No non-relocalized records found")
 
     return gc_df
-
-def convert_row(row):
-    if (
-        not np.isnan(row.ballx) and not np.isnan(row.bally)
-        and not np.isnan(row.x) and not np.isnan(row.y) and not np.isnan(row.theta)
-        and ('ballage' not in row or row.ballage > 0)
-    ):
-        global_x, global_y = local_to_global(
-            row.x, row.y, row.theta, row.ballx, row.bally
-        )
-        row.ballx = global_x
-        row.bally = global_y
-    return row
-
-def local_to_global(robot_x, robot_y, robot_theta, local_x, local_y):
-
-    global_x = robot_x + local_x * np.cos(robot_theta) - local_y * np.sin(robot_theta)
-    global_y = robot_y + local_x * np.sin(robot_theta) + local_y * np.cos(robot_theta)
-    return global_x, global_y
 
 def main(section_name, config):
 
@@ -231,10 +219,6 @@ def main(section_name, config):
         params = json.load(f)
     gc_flip_team = params["manual"]["gc_flip_team"]
 
-    paths = config.get_paths(gc_section_name=section_name, mario_section_name=params["manual"]["mario_half_name"])
-    mario_df = pd.read_csv(paths.mario_post_step2_csv)
-
-    mario_df["videotime"] = (mario_df.frame / config.processing.fps) * 1000
     # gc_validity_start_time is read from the configuration json file
     gc_start_time = find_gc_start_time(gc_df, params["manual"]["gc_validity_start_time"])
     logger.info(f"[DEBUG] gc_start_time: {gc_start_time}")
@@ -244,7 +228,6 @@ def main(section_name, config):
     else:
         # save the new gc_start_time in a new field
         gc_df["gametime"] = gc_df.gctime - gc_start_time
-        mario_df["gametime"] = mario_df.videotime - params["manual"]["mario_start_time"]
         logger.info("[DEBUG] Primi valori GC:")
         logger.info(gc_df[["gctime", "gametime", "playing"]].head(10))
         # COORDINATE TRANSFORMATION: flip the poses of one team
@@ -269,6 +252,5 @@ def main(section_name, config):
         # CONSIDER ROBOT CRASHES
         final_corrected_gc_df = crash_condition(gc_df, max_absence_time=20000)
         final_corrected_gc_df = filter_gc_after_penalty(final_corrected_gc_df, min_movement=500)
-        final_corrected_gc_df.apply(convert_row, axis = 1)
     logger.info(f"[CONFIG] Saving output to: {paths.gc_post_step3_csv}")
     final_corrected_gc_df.to_csv(paths.gc_post_step3_csv, index=False)

@@ -7,6 +7,16 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+"""
+MEMO IMPORTANTE
+
+Se dovessimo decidere di fare sincrolog per la palla, tocca decidere se step3 la pubblica in locale o in globale.
+Al momento, la pubblica in locale, ma questo script (inutilizzato al momento) SEMBRA trattarla come se fosse globale
+(perché procede subito al clustering).
+Quindi tocca chiarire le idee prima di procedere!
+"""
+
+
 def choose_ball_position(mario_state, gc_state, last_gc_ball, last_mario_ball, current_time, max_ball_age, max_ball_jump):
     
     # TODO (?) ricorda alla fine elimina tutte le righe None
