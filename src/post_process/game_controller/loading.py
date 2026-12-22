@@ -63,16 +63,22 @@ GCLoader.add_constructor("!expire", basic_dict_constructor_factory("expire"))
 GCLoader.add_constructor("!teamMessage", basic_dict_constructor_factory("team_message"))
 
 
-def basic_dict_handler_factory(the_type):
-    def handler(value, node_kind):
+class _BasicDictHandler:
+    def __init__(self, the_type):
+        self.the_type = the_type
+
+    def __call__(self, value, node_kind):
         if node_kind == "mapping":
-            value["__type__"] = the_type
+            value["__type__"] = self.the_type
             return value
         elif node_kind == "sequence":
-            return {"__type__": the_type, "content": value}
+            return {"__type__": self.the_type, "content": value}
         else:
-            return {"__type__": the_type, "value": value}
-    return handler
+            return {"__type__": self.the_type, "value": value}
+
+
+def basic_dict_handler_factory(the_type):
+    return _BasicDictHandler(the_type)
 
 def gc_return_handler(value, node_kind):
     try:
@@ -96,7 +102,7 @@ GC_TAG_HANDLERS = {
 }
 
 
-def iterate_yaml_list_items(yaml_path):
+def iterate_yaml_list_items(yaml_path, num_workers=None):
     with open(yaml_path, "rb") as f:
         assert f.read(2) == b"- ", "This assumes the top-level object of the yaml file is a list, won't work any other way"
 
@@ -111,10 +117,11 @@ def iterate_yaml_list_items(yaml_path):
                 pbar.update(pos - last_pos)
                 last_pos = pos
 
-        gen = fast_yaml.iter_yaml_list(
+        gen = fast_yaml.iter_yaml_list_parallel(
             yaml_path,
             tag_handlers=GC_TAG_HANDLERS,
             progress_callback=update_progress,
+            num_workers=num_workers,
         )
         with closing(gen):
             for item in gen:

@@ -6,6 +6,7 @@ comments, quotes, anchors/aliases, ISO timestamps, and custom !tags).
 """
 
 import io
+import multiprocessing
 import os
 from contextlib import nullcontext
 
@@ -351,3 +352,121 @@ def load_yaml(source, tag_handlers=None):
         root_ev = get_ev()
         anchors = {}
         return _read_node(get_ev, root_ev, tag_handlers, anchors)
+
+
+_WORKER_TAG_HANDLERS = None
+
+
+def _worker_init(tag_handlers):
+    global _WORKER_TAG_HANDLERS
+    _WORKER_TAG_HANDLERS = tag_handlers
+
+
+def _parse_chunk_worker(args):
+    yaml_path, start, end = args
+    with open(yaml_path, "rb") as f:
+        f.seek(start)
+        data = f.read(end - start)
+    items = list(iter_yaml_list(data, tag_handlers=_WORKER_TAG_HANDLERS))
+    return end - start, items
+
+
+def _compute_byte_ranges(yaml_path, total_bytes, num_chunks):
+    if num_chunks <= 1 or total_bytes == 0:
+        return [(0, total_bytes)]
+    boundaries = [0]
+    with open(yaml_path, "rb") as f:
+        for i in range(1, num_chunks):
+            target = (total_bytes * i) // num_chunks
+            if target <= boundaries[-1]:
+                continue
+            f.seek(target)
+            f.readline()  # finish partial line at seek target
+            while True:
+                pos = f.tell()
+                line = f.readline()
+                if not line:
+                    break
+                if line.startswith(b"- "):
+                    if pos > boundaries[-1]:
+                        boundaries.append(pos)
+                    break
+    if boundaries[-1] < total_bytes:
+        boundaries.append(total_bytes)
+    return list(zip(boundaries[:-1], boundaries[1:]))
+
+
+def iter_yaml_list_parallel(
+    yaml_path,
+    tag_handlers=None,
+    progress_callback=None,
+    num_workers=None,
+    min_parallel_bytes=4 * 1024 * 1024,
+    chunks_per_worker=4,
+):
+    """Stream items of a top-level YAML sequence using parallel byte-range workers.
+
+    Splits on top-level ``b"- "`` lines (assuming a block-style top-level sequence
+    and no cross-item YAML ``&anchor``/``*alias`` references). Falls back to
+    single-threaded ``iter_yaml_list`` for small files, non-``b"- "`` headers,
+    ``num_workers=1``, or daemonic processes.
+
+    Args:
+        yaml_path: Path to a YAML file.
+        tag_handlers: Optional picklable mapping of ``"!tag" -> callable(value, node_kind)``.
+        progress_callback: Optional callable receiving cumulative bytes completed.
+        num_workers: Worker process count (defaults to ``min(os.cpu_count() or 1, 12)``).
+        min_parallel_bytes: Minimum file size in bytes to enable multiprocessing.
+        chunks_per_worker: Target chunk count per worker for load balancing.
+    """
+    total_bytes = os.path.getsize(yaml_path)
+    if num_workers is None:
+        num_workers = min(os.cpu_count() or 1, 12)
+    effective_workers = min(num_workers, max(1, total_bytes // (2 * 1024 * 1024)))
+
+    if (
+        effective_workers <= 1
+        or total_bytes < min_parallel_bytes
+        or multiprocessing.current_process().daemon
+    ):
+        yield from iter_yaml_list(
+            yaml_path,
+            tag_handlers=tag_handlers,
+            progress_callback=progress_callback,
+        )
+        return
+
+    with open(yaml_path, "rb") as f:
+        prefix = f.read(2)
+    if prefix != b"- ":
+        yield from iter_yaml_list(
+            yaml_path,
+            tag_handlers=tag_handlers,
+            progress_callback=progress_callback,
+        )
+        return
+
+    ranges = _compute_byte_ranges(yaml_path, total_bytes, effective_workers * chunks_per_worker)
+    if len(ranges) <= 1:
+        yield from iter_yaml_list(
+            yaml_path,
+            tag_handlers=tag_handlers,
+            progress_callback=progress_callback,
+        )
+        return
+
+    actual_workers = min(effective_workers, len(ranges))
+    path_str = os.fspath(yaml_path)
+    tasks = [(path_str, s, e) for s, e in ranges]
+    bytes_done = 0
+
+    with multiprocessing.Pool(
+        processes=actual_workers,
+        initializer=_worker_init,
+        initargs=(tag_handlers,),
+    ) as pool:
+        for chunk_bytes, items in pool.imap(_parse_chunk_worker, tasks):
+            bytes_done += chunk_bytes
+            if progress_callback is not None:
+                progress_callback(bytes_done)
+            yield from items
