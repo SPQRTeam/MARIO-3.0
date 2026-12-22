@@ -56,9 +56,8 @@ def process_events_posthoc(config, mario_section_name, models_for_commentary=Non
 
     eventproc.begin_section()
 
-    frame_ids = pd.unique(df.frame)
-    for frame in tqdm.tqdm(frame_ids, desc=tqdm_desc):
-        frame_df = df[df.frame == frame]
+    grouped = df.groupby("frame", sort=False)
+    for frame, frame_df in tqdm.tqdm(grouped, total=grouped.ngroups, desc=tqdm_desc):
         events = eventproc.process_frame(frame_df)  # does all as internal side-effect, including writing the file
 
         if commentary_enabled:
