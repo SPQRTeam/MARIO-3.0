@@ -15,12 +15,11 @@ def main(section_name, config):
         converters={"bounding_box_in_image_space": ast.literal_eval},
     )
 
+    # erase all robots that might have been registered as detections w/o a track
+    df = df[~((df["type"] == "robot") & (df["id"] < 0))]
+
     # erase all track ids for the ball: there is only one ball, after all
-    # TODO this line is still untested, I just added it after noticing,
-    # while restoring nao vision, that there's a fallback from volov8 to v12
-    # that may introduce ids different than -1 for the ball.
-    # the test is postponed to the next use of sincrolog.
-    df[df.type == "ball"].id = -1
+    df.loc[df["type"] == "ball", "id"] = -1
 
 
     # ROBOT PERSISTENCE CRITERION

@@ -135,6 +135,8 @@ class Detection:
         if result.boxes.id is not None:
             ids = result.boxes.id.cpu().numpy().astype(int)
         else:
+            # TODO this might have been meant for the v8 ball, but it CAN cause robots to have id==-1 if no tracks are detected!!
+            # TODO fix somehow. matbe discard robot detections that don't have tracks?
             ids = [-1 for _ in boxes]
 
         return [
