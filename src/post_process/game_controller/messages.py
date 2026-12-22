@@ -8,12 +8,12 @@ class GCReturnMessage_v4:
     THE_HEADER = b"RGrt"
     THE_VERSION = 4
 
-    STRUCT_FORMAT = '< 4s b b b ? 3f f 2f'
+    THE_STRUCT = struct.Struct('< 4s b b b ? 3f f 2f')
 
     @classmethod
     def from_base64(cls, b64_string):
         msg_bytes = base64.b64decode(b64_string)
-        msg_data = struct.unpack(cls.STRUCT_FORMAT, msg_bytes)
+        msg_data = cls.THE_STRUCT.unpack(msg_bytes)
         if msg_data[0] != cls.THE_HEADER:
             raise ValueError("GC return message header doesn't match")
         if msg_data[1] != cls.THE_VERSION:

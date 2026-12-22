@@ -1,7 +1,9 @@
+from contextlib import closing
 import yaml
 import os
 from tqdm import tqdm
 import munch
+import src.post_process.game_controller.fast_yaml as fast_yaml
 import src.post_process.game_controller.messages as gc_messages
 
 # CLoader requires libyaml but it's FAAAAAAST
@@ -62,40 +64,67 @@ GCLoader.add_constructor("!expire", basic_dict_constructor_factory("expire"))
 GCLoader.add_constructor("!teamMessage", basic_dict_constructor_factory("team_message"))
 
 
+def basic_dict_handler_factory(the_type):
+    def handler(value, node_kind):
+        if node_kind == "mapping":
+            value["__type__"] = the_type
+            return value
+        elif node_kind == "sequence":
+            return {"__type__": the_type, "content": value}
+        else:
+            return {"__type__": the_type, "value": value}
+    return handler
+
+def gc_return_handler(value, node_kind):
+    try:
+        b64_data = value.pop("data")
+        decoded_data = gc_messages.GCReturnMessage_v4.from_base64(b64_data)
+        value["__type__"] = "status_message"
+        value.update(decoded_data)
+        return value
+    except gc_messages.SkippableGCMessage:
+        return "__invalid__"
+
+GC_TAG_HANDLERS = {
+    "!metadata": basic_dict_handler_factory("metadata"),
+    "!monitorRequest": basic_dict_handler_factory("monitor_request"),
+    "!statusMessage": gc_return_handler,
+    "!action": basic_dict_handler_factory("action"),
+    "!gameState": basic_dict_handler_factory("game_state"),
+    "!started": basic_dict_handler_factory("started"),
+    "!expire": basic_dict_handler_factory("expire"),
+    "!teamMessage": basic_dict_handler_factory("team_message"),
+}
+
+
 def iterate_yaml_list_items(yaml_path):
-    with open(yaml_path) as f:
-        assert f.read(2) == "- ", "This assumes the top-level object of the yaml file is a list, won't work any other way"
+    with open(yaml_path, "rb") as f:
+        assert f.read(2) == b"- ", "This assumes the top-level object of the yaml file is a list, won't work any other way"
 
     total_bytes = os.path.getsize(yaml_path)
-    lines_of_current_item = []
     last_record_was_action = False
+    last_pos = 0
 
     with tqdm(total=total_bytes, unit='B', unit_scale=True, unit_divisor=1024, desc="Parsing YAML") as pbar:
-        with open(yaml_path, "rb") as f:  # read in binary mode just for counting the progress in bytes
-            while True:
-                raw_line = f.readline()
-                pbar.update(len(raw_line))
-                # then immediately decode the text and forget about the bytes
-                line = raw_line.decode('utf-8')
+        def update_progress(pos):
+            nonlocal last_pos
+            if pos > last_pos:
+                pbar.update(pos - last_pos)
+                last_pos = pos
 
-                if line.startswith("- ") or not raw_line:
-                    # found beginning of new item or reached end of file, send current item for processing, then...
-                    if lines_of_current_item:
-                        item = munch.munchify(yaml.load("".join(lines_of_current_item), GCLoader)[0])
-                        if item["entry"] == "end":
-                            break
-                        elif item["entry"] != "__invalid__":
-                            # check that every action record is followed by a game_state record.
-                            # if so, we can safely avoid paying attention to actions to update the game state since it's always given in full.
-                            assert (not last_record_was_action) or item["entry"]["__type__"] == "game_state"
-                            last_record_was_action = item["entry"]["__type__"] == "action"
-                            yield item
-                    # ...start fresh if there is still data
-                    if raw_line:
-                        lines_of_current_item.clear()
-                    # ...or stop if EOF
-                    else:
-                        break
-
-                # add line to buffer and wait for the end of this item
-                lines_of_current_item.append(line)
+        gen = fast_yaml.iter_yaml_list(
+            yaml_path,
+            tag_handlers=GC_TAG_HANDLERS,
+            progress_callback=update_progress,
+        )
+        with closing(gen):
+            for item in gen:
+                item = munch.munchify(item)
+                if item["entry"] == "end":
+                    break
+                elif item["entry"] != "__invalid__":
+                    # check that every action record is followed by a game_state record.
+                    # if so, we can safely avoid paying attention to actions to update the game state since it's always given in full.
+                    assert (not last_record_was_action) or item["entry"]["__type__"] == "game_state"
+                    last_record_was_action = item["entry"]["__type__"] == "action"
+                    yield item
