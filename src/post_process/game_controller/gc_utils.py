@@ -14,6 +14,14 @@ def timestamp_diff(a, b):
 def timestamp_to_float(t):
     return (t.secs + (t.nanos / 1e9)) * 1000
 
+def timestamp_diff_ms(a, b):
+    diff_secs = a["secs"] - b["secs"]
+    diff_nanos = a["nanos"] - b["nanos"]
+    while diff_nanos < 0:
+        diff_secs -= 1
+        diff_nanos += 1000000000
+    return (diff_secs + (diff_nanos / 1e9)) * 1000
+
 def filter_dict_recursive(d, keys_to_keep):
     if not isinstance(d, dict):
         return d

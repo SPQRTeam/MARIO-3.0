@@ -2,7 +2,6 @@ from contextlib import closing
 import yaml
 import os
 from tqdm import tqdm
-import munch
 import src.post_process.game_controller.fast_yaml as fast_yaml
 import src.post_process.game_controller.messages as gc_messages
 
@@ -119,7 +118,6 @@ def iterate_yaml_list_items(yaml_path):
         )
         with closing(gen):
             for item in gen:
-                item = munch.munchify(item)
                 if item["entry"] == "end":
                     break
                 elif item["entry"] != "__invalid__":
