@@ -1,19 +1,3 @@
-import munch
-
-def timestamp_diff(a, b):
-    diff = munch.Munch(
-        secs=a.secs-b.secs,
-        nanos=a.nanos-b.nanos,
-    )
-    while diff.nanos < 0:
-        diff.secs -= 1
-        diff.nanos += 1000000000
-    return diff
-
-# milliseconds
-def timestamp_to_float(t):
-    return (t.secs + (t.nanos / 1e9)) * 1000
-
 def timestamp_diff_ms(a, b):
     diff_secs = a["secs"] - b["secs"]
     diff_nanos = a["nanos"] - b["nanos"]

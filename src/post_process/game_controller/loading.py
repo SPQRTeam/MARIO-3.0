@@ -63,6 +63,7 @@ GCLoader.add_constructor("!expire", basic_dict_constructor_factory("expire"))
 GCLoader.add_constructor("!teamMessage", basic_dict_constructor_factory("team_message"))
 
 
+# this used to be a partially applied function, but multiprocessing needs something picklable
 class _BasicDictHandler:
     def __init__(self, the_type):
         self.the_type = the_type
@@ -76,10 +77,6 @@ class _BasicDictHandler:
         else:
             return {"__type__": self.the_type, "value": value}
 
-
-def basic_dict_handler_factory(the_type):
-    return _BasicDictHandler(the_type)
-
 def gc_return_handler(value, node_kind):
     try:
         b64_data = value.pop("data")
@@ -91,14 +88,14 @@ def gc_return_handler(value, node_kind):
         return "__invalid__"
 
 GC_TAG_HANDLERS = {
-    "!metadata": basic_dict_handler_factory("metadata"),
-    "!monitorRequest": basic_dict_handler_factory("monitor_request"),
+    "!metadata": _BasicDictHandler("metadata"),
+    "!monitorRequest": _BasicDictHandler("monitor_request"),
     "!statusMessage": gc_return_handler,
-    "!action": basic_dict_handler_factory("action"),
-    "!gameState": basic_dict_handler_factory("game_state"),
-    "!started": basic_dict_handler_factory("started"),
-    "!expire": basic_dict_handler_factory("expire"),
-    "!teamMessage": basic_dict_handler_factory("team_message"),
+    "!action": _BasicDictHandler("action"),
+    "!gameState": _BasicDictHandler("game_state"),
+    "!started": _BasicDictHandler("started"),
+    "!expire": _BasicDictHandler("expire"),
+    "!teamMessage": _BasicDictHandler("team_message"),
 }
 
 

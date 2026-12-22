@@ -170,17 +170,10 @@ def _read_node(get_ev, first_ev, tag_handlers, anchors):
     if t is AliasEvent:
         return anchors[first_ev.anchor]
 
-    MS = MappingStartEvent
-    ME = MappingEndEvent
-    SS = SequenceStartEvent
-    SE = SequenceEndEvent
-    SC = ScalarEvent
-    AL = AliasEvent
-
-    if t is MS:
+    if t is MappingStartEvent:
         cur = {}
         cur_type = 1  # expecting mapping key
-    elif t is SS:
+    elif t is SequenceStartEvent:
         cur = []
         cur_type = 0  # sequence element
     else:
@@ -198,7 +191,7 @@ def _read_node(get_ev, first_ev, tag_handlers, anchors):
         ev = get_ev()
         t = type(ev)
 
-        if t is SC:
+        if t is ScalarEvent:
             val = _parse_scalar(ev.value, ev.implicit[0], ev.tag)
             tag = ev.tag
             if tag is not None and tag_handlers is not None:
@@ -216,7 +209,7 @@ def _read_node(get_ev, first_ev, tag_handlers, anchors):
             else:
                 cur.append(val)
 
-        elif t is MS:
+        elif t is MappingStartEvent:
             stack.append((cur, cur_type, cur_tag, cur_anchor))
             cur = {}
             cur_type = 1
@@ -225,7 +218,7 @@ def _read_node(get_ev, first_ev, tag_handlers, anchors):
             if cur_anchor is not None:
                 anchors[cur_anchor] = cur
 
-        elif t is SS:
+        elif t is SequenceStartEvent:
             stack.append((cur, cur_type, cur_tag, cur_anchor))
             cur = []
             cur_type = 0
@@ -234,12 +227,12 @@ def _read_node(get_ev, first_ev, tag_handlers, anchors):
             if cur_anchor is not None:
                 anchors[cur_anchor] = cur
 
-        elif t is ME or t is SE:
+        elif t is MappingEndEvent or t is SequenceEndEvent:
             obj = cur
             if cur_tag is not None and tag_handlers is not None:
                 handler = tag_handlers.get(cur_tag)
                 if handler is not None:
-                    obj = handler(obj, "mapping" if t is ME else "sequence")
+                    obj = handler(obj, "mapping" if t is MappingEndEvent else "sequence")
                     if cur_anchor is not None:
                         anchors[cur_anchor] = obj
             if not stack:
@@ -254,7 +247,7 @@ def _read_node(get_ev, first_ev, tag_handlers, anchors):
             else:
                 cur.append(obj)
 
-        elif t is AL:
+        elif t is AliasEvent:
             val = anchors[ev.anchor]
             if cur_type == 1:
                 keys.append(val)
